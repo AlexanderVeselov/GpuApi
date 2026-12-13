@@ -37,7 +37,8 @@ public:
         int32_t vertex_offset = 0, uint32_t first_instance = 0) override;
 
     void SetRenderTarget(ImagePtr color_attachment, ImagePtr depth_attachment) override;
-    void SetRenderTargets(std::vector<ImagePtr> const& color_attachments, ImagePtr depth_attachment) override;
+    void SetRenderTargets(std::vector<ImagePtr> const& color_attachments, ImagePtr depth_attachment,
+        uint32_t srgb_color_mask = 0) override;
 
     void SetViewport(const Viewport& viewport) override;
     void SetScissor(const Rect& rect) override;

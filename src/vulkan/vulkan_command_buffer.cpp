@@ -326,7 +326,8 @@ void VulkanCommandBuffer::SetRenderTarget(ImagePtr color_attachment, ImagePtr de
     SetRenderTargets(color_attachments, depth_attachment);
 }
 
-void VulkanCommandBuffer::SetRenderTargets(std::vector<ImagePtr> const& color_attachments, ImagePtr depth_attachment)
+void VulkanCommandBuffer::SetRenderTargets(std::vector<ImagePtr> const& color_attachments, ImagePtr depth_attachment,
+    uint32_t srgb_color_mask)
 {
     EndRendering();
 
@@ -337,8 +338,9 @@ void VulkanCommandBuffer::SetRenderTargets(std::vector<ImagePtr> const& color_at
     std::vector<VkRenderingAttachmentInfo> color_attachment_infos;
     color_attachment_infos.reserve(color_attachments.size());
 
-    for (ImagePtr const& attachment : color_attachments)
+    for (size_t attachment_index = 0; attachment_index < color_attachments.size(); ++attachment_index)
     {
+        ImagePtr const& attachment = color_attachments[attachment_index];
         auto* vulkan_image = dynamic_cast<VulkanImage*>(attachment.get());
         THROW_IF(!vulkan_image, "Color attachment does not belong to the Vulkan backend");
         THROW_IF(IsDepthImage(*attachment), "Color attachment must not be a depth image");
@@ -356,7 +358,9 @@ void VulkanCommandBuffer::SetRenderTargets(std::vector<ImagePtr> const& color_at
 
         VkRenderingAttachmentInfo attachment_info = {};
         attachment_info.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        attachment_info.imageView = vulkan_image->GetImageView();
+        ImageView view;
+        view.srgb = ((srgb_color_mask >> attachment_index) & 1u) != 0;
+        attachment_info.imageView = vulkan_image->GetView(view);
         attachment_info.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         attachment_info.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         attachment_info.storeOp = VK_ATTACHMENT_STORE_OP_STORE;

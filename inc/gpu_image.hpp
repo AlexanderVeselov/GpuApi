@@ -20,7 +20,9 @@ enum class ImageFlags : uint32_t
     /// Image can be read and written by shaders.
     kStorage = 1 << 3,
     /// Six-layer image sampled as a cube map (TextureCube).
-    kCubemap = 1 << 4
+    kCubemap = 1 << 4,
+    /// 8-bit UNorm image that can also be viewed and rendered as its sRGB variant.
+    kSrgbViews = 1 << 5
 };
 
 inline ImageFlags operator|(ImageFlags lhs, ImageFlags rhs)
@@ -49,11 +51,13 @@ struct ImageView
 {
     uint32_t mip = 0;
     uint32_t mip_count = 1;
+    /// Read through the sRGB variant of the format (images created with ImageFlags::kSrgbViews).
+    bool srgb = false;
 };
 
 inline bool operator==(ImageView const& lhs, ImageView const& rhs)
 {
-    return lhs.mip == rhs.mip && lhs.mip_count == rhs.mip_count;
+    return lhs.mip == rhs.mip && lhs.mip_count == rhs.mip_count && lhs.srgb == rhs.srgb;
 }
 
 struct ImageViewHash
@@ -63,9 +67,24 @@ struct ImageViewHash
         size_t hash = static_cast<size_t>(view.mip);
         hash ^= static_cast<size_t>(view.mip_count) + static_cast<size_t>(0x9e3779b9u)
             + (hash << 6) + (hash >> 2);
+        hash ^= static_cast<size_t>(view.srgb) + static_cast<size_t>(0x9e3779b9u) + (hash << 6) + (hash >> 2);
         return hash;
     }
 };
+
+/// sRGB variant of an 8-bit UNorm format; other formats are returned unchanged.
+inline ImageFormat GetSrgbFormat(ImageFormat format)
+{
+    switch (format)
+    {
+    case ImageFormat::kRGBA8_UNorm:
+        return ImageFormat::kRGBA8_SRGB;
+    case ImageFormat::kBGRA8_UNorm:
+        return ImageFormat::kBGRA8_SRGB;
+    default:
+        return format;
+    }
+}
 
 /// Backend-independent image resource.
 class Image

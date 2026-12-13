@@ -45,8 +45,11 @@ public:
     /// Sets one color attachment and an optional depth attachment.
     virtual void SetRenderTarget(ImagePtr color_attachment, ImagePtr depth_attachment) = 0;
 
-    /// Sets multiple color attachments and an optional depth attachment.
-    virtual void SetRenderTargets(std::vector<ImagePtr> const& color_attachments, ImagePtr depth_attachment) = 0;
+    /// Sets multiple color attachments and an optional depth attachment. Bit i of srgb_color_mask renders
+    /// color attachment i through its sRGB view (ImageFlags::kSrgbViews): writes are encoded and blending
+    /// happens in linear space.
+    virtual void SetRenderTargets(std::vector<ImagePtr> const& color_attachments, ImagePtr depth_attachment,
+        uint32_t srgb_color_mask = 0) = 0;
 
     /// Sets the raster viewport.
     virtual void SetViewport(const Viewport& viewport) = 0;

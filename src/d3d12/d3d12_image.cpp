@@ -92,6 +92,14 @@ D3D12Image::D3D12Image(D3D12Device& device, uint32_t width, uint32_t height, Ima
 
     D3D12_RESOURCE_DESC resource_desc = CreateTexture2DDesc(width, height, format, mip_count_, array_size_,
         resource_flags);
+    if (HasFlag(flags_, ImageFlags::kSrgbViews))
+    {
+        // Typeless storage lets UNorm and sRGB views share the texels.
+        assert((format == ImageFormat::kRGBA8_UNorm || format == ImageFormat::kBGRA8_UNorm)
+            && "D3D12Image: sRGB views need an 8-bit UNorm format");
+        resource_desc.Format = format == ImageFormat::kBGRA8_UNorm ? DXGI_FORMAT_B8G8R8A8_TYPELESS
+            : DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    }
 
     DXGI_FORMAT dxgi_format = ImageToDXGIFormat(format);
     D3D12_CLEAR_VALUE clear_value = {};
@@ -136,6 +144,8 @@ D3D12Image::~D3D12Image()
     D3D12DescriptorManager& descriptor_manager = device_.GetDescriptorManager();
 
     descriptor_manager.Free(default_rtv_);
+    if (srgb_rtv_.IsValid())
+        descriptor_manager.Free(srgb_rtv_);
     descriptor_manager.Free(dsv_);
 
     for (auto& srv : srvs_)
@@ -149,18 +159,21 @@ D3D12Image::~D3D12Image()
     }
 }
 
-D3D12_CPU_DESCRIPTOR_HANDLE D3D12Image::GetRTVHandle()
+D3D12_CPU_DESCRIPTOR_HANDLE D3D12Image::GetRTVHandle(bool srgb)
 {
     assert(HasFlag(flags_, ImageFlags::kRenderTarget)
         && "D3D12Image::GetRTVHandle: image was not created with render-target support");
+    assert((!srgb || HasFlag(flags_, ImageFlags::kSrgbViews))
+        && "D3D12Image::GetRTVHandle: sRGB view requested for an image without ImageFlags::kSrgbViews");
 
     D3D12DescriptorManager& descriptor_manager = device_.GetDescriptorManager();
-    if (!default_rtv_.IsValid())
+    D3D12Descriptor& rtv = srgb ? srgb_rtv_ : default_rtv_;
+    if (!rtv.IsValid())
     {
-        default_rtv_ = descriptor_manager.AllocateCPURTV();
+        rtv = descriptor_manager.AllocateCPURTV();
 
         D3D12_RENDER_TARGET_VIEW_DESC rtv_desc = {};
-        rtv_desc.Format = GetRTVFormat(ImageToDXGIFormat(format_));
+        rtv_desc.Format = GetRTVFormat(ImageToDXGIFormat(srgb ? GetSrgbFormat(format_) : format_));
         rtv_desc.ViewDimension = array_size_ > 1 ? D3D12_RTV_DIMENSION_TEXTURE2DARRAY : D3D12_RTV_DIMENSION_TEXTURE2D;
         if (array_size_ > 1)
         {
@@ -175,10 +188,10 @@ D3D12_CPU_DESCRIPTOR_HANDLE D3D12Image::GetRTVHandle()
         }
 
         device_.GetD3D12Device()->CreateRenderTargetView(resource_.Get(), &rtv_desc,
-            descriptor_manager.GetCPU(default_rtv_));
+            descriptor_manager.GetCPU(rtv));
     }
 
-    return descriptor_manager.GetCPU(default_rtv_);
+    return descriptor_manager.GetCPU(rtv);
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE D3D12Image::GetDSVHandle()
@@ -248,7 +261,7 @@ D3D12Descriptor D3D12Image::CreateSRV(ImageView const& view)
     D3D12Descriptor descriptor = descriptor_manager.AllocateCPUCBVSRVUAV();
 
     D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc = {};
-    srv_desc.Format = GetSRVFormat(ImageToDXGIFormat(format_));
+    srv_desc.Format = GetSRVFormat(ImageToDXGIFormat(view.srgb ? GetSrgbFormat(format_) : format_));
     srv_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srv_desc.ViewDimension = array_size_ > 1 ? D3D12_SRV_DIMENSION_TEXTURE2DARRAY : D3D12_SRV_DIMENSION_TEXTURE2D;
     if (HasFlag(flags_, ImageFlags::kCubemap))

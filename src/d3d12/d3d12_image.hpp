@@ -23,7 +23,7 @@ public:
 
     ID3D12Resource* GetResource() const { return resource_.Get(); }
 
-    D3D12_CPU_DESCRIPTOR_HANDLE GetRTVHandle();
+    D3D12_CPU_DESCRIPTOR_HANDLE GetRTVHandle(bool srgb = false);
     D3D12_CPU_DESCRIPTOR_HANDLE GetDSVHandle();
 
     D3D12Descriptor const& GetView(ImageView const& view);
@@ -42,6 +42,7 @@ private:
     std::unordered_map<ImageView, D3D12Descriptor, ImageViewHash> uavs_;
 
     D3D12Descriptor default_rtv_;
+    D3D12Descriptor srgb_rtv_;
     D3D12Descriptor dsv_;
 };
 

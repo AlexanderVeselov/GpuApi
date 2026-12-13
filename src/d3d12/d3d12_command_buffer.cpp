@@ -255,7 +255,8 @@ void D3D12CommandBuffer::SetRenderTarget(ImagePtr color_attachment, ImagePtr dep
     SetRenderTargets({color_attachment}, depth_attachment);
 }
 
-void D3D12CommandBuffer::SetRenderTargets(std::vector<ImagePtr> const& color_attachments, ImagePtr depth_attachment)
+void D3D12CommandBuffer::SetRenderTargets(std::vector<ImagePtr> const& color_attachments, ImagePtr depth_attachment,
+    uint32_t srgb_color_mask)
 {
     assert(color_attachments.size() <= D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT
         && "D3D12CommandBuffer::SetRenderTargets: too many color attachments");
@@ -265,7 +266,7 @@ void D3D12CommandBuffer::SetRenderTargets(std::vector<ImagePtr> const& color_att
     {
         D3D12Image* d3d12_image = static_cast<D3D12Image*>(color_attachments[i].get());
         assert(d3d12_image && "D3D12CommandBuffer::SetRenderTargets: color attachment is not a D3D12Image");
-        rtv_handles[i] = d3d12_image->GetRTVHandle();
+        rtv_handles[i] = d3d12_image->GetRTVHandle(((srgb_color_mask >> i) & 1u) != 0);
     }
 
     D3D12_CPU_DESCRIPTOR_HANDLE dsv_handle = {};
