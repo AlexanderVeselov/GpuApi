@@ -25,6 +25,10 @@ D3D12_BLEND BlendFactorToD3D12(BlendFactor factor)
         return D3D12_BLEND_SRC_ALPHA;
     case BlendFactor::kOneMinusSrcAlpha:
         return D3D12_BLEND_INV_SRC_ALPHA;
+    case BlendFactor::kSrcColor:
+        return D3D12_BLEND_SRC_COLOR;
+    case BlendFactor::kDstColor:
+        return D3D12_BLEND_DEST_COLOR;
     default:
         assert(!"BlendFactorToD3D12: unknown blend factor");
         return D3D12_BLEND_ONE;

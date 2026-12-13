@@ -27,6 +27,10 @@ VkBlendFactor BlendFactorToVk(BlendFactor factor)
         return VK_BLEND_FACTOR_SRC_ALPHA;
     case BlendFactor::kOneMinusSrcAlpha:
         return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    case BlendFactor::kSrcColor:
+        return VK_BLEND_FACTOR_SRC_COLOR;
+    case BlendFactor::kDstColor:
+        return VK_BLEND_FACTOR_DST_COLOR;
     default:
         assert(false && "BlendFactorToVk: unknown blend factor");
         return VK_BLEND_FACTOR_ONE;

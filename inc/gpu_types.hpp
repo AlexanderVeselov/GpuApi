@@ -121,7 +121,9 @@ enum class BlendFactor
     kZero,
     kOne,
     kSrcAlpha,
-    kOneMinusSrcAlpha
+    kOneMinusSrcAlpha,
+    kSrcColor,
+    kDstColor
 };
 
 /// Blend operation used by graphics pipeline color and alpha blending.
