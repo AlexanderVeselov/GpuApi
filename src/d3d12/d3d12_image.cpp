@@ -251,7 +251,15 @@ D3D12Descriptor D3D12Image::CreateSRV(ImageView const& view)
     srv_desc.Format = GetSRVFormat(ImageToDXGIFormat(format_));
     srv_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srv_desc.ViewDimension = array_size_ > 1 ? D3D12_SRV_DIMENSION_TEXTURE2DARRAY : D3D12_SRV_DIMENSION_TEXTURE2D;
-    if (array_size_ > 1)
+    if (HasFlag(flags_, ImageFlags::kCubemap))
+    {
+        assert(array_size_ == 6 && "D3D12Image::CreateSRV: a cube map needs six array layers");
+        srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+        srv_desc.TextureCube.MostDetailedMip = view.mip;
+        srv_desc.TextureCube.MipLevels = view.mip_count;
+        srv_desc.TextureCube.ResourceMinLODClamp = 0.0f;
+    }
+    else if (array_size_ > 1)
     {
         srv_desc.Texture2DArray.MostDetailedMip = view.mip;
         srv_desc.Texture2DArray.MipLevels = view.mip_count;

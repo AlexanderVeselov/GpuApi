@@ -115,6 +115,10 @@ VulkanImage::VulkanImage(VulkanDevice& device, uint32_t width, uint32_t height, 
     VkImageCreateInfo image_create_info{};
     image_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     image_create_info.imageType = VK_IMAGE_TYPE_2D;
+    if (HasFlag(flags, ImageFlags::kCubemap))
+    {
+        image_create_info.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    }
     image_create_info.extent = {width, height, 1};
     image_create_info.mipLevels = mip_count;
     image_create_info.arrayLayers = array_size;
@@ -205,7 +209,8 @@ VkImageView VulkanImage::CreateImageView(ImageView const& view)
     VkImageViewCreateInfo create_info{};
     create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     create_info.image = image_;
-    create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    create_info.viewType = HasFlag(GetFlags(), ImageFlags::kCubemap) ? VK_IMAGE_VIEW_TYPE_CUBE
+        : GetArraySize() > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
     create_info.format = native_format_;
     create_info.subresourceRange.aspectMask = aspect;
     create_info.subresourceRange.baseMipLevel = view.mip;

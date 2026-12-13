@@ -549,18 +549,21 @@ void D3D12CommandBuffer::CopyBufferToImage(ImagePtr dst, BufferPtr src)
     cmd_list_->CopyTextureRegion(&dst_location, 0, 0, 0, &src_location, nullptr);
 }
 
-void D3D12CommandBuffer::UploadImage(ImagePtr dst, void const* data, size_t data_size, uint32_t mip_level)
+void D3D12CommandBuffer::UploadImage(ImagePtr dst, void const* data, size_t data_size, uint32_t mip_level,
+    uint32_t array_layer)
 {
     D3D12Image* d3d12_dst = static_cast<D3D12Image*>(dst.get());
     assert(d3d12_dst && "D3D12CommandBuffer::UploadImage: dst must be D3D12Image");
     assert(mip_level < dst->GetMipCount() && "D3D12CommandBuffer::UploadImage: mip level is out of range");
+    assert(array_layer < dst->GetArraySize() && "D3D12CommandBuffer::UploadImage: array layer is out of range");
+    UINT const subresource = mip_level + array_layer * dst->GetMipCount();
 
     D3D12_RESOURCE_DESC image_desc = d3d12_dst->GetResource()->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
     UINT num_rows = 0;
     UINT64 row_size = 0;
     UINT64 total_size = 0;
-    device_.GetD3D12Device()->GetCopyableFootprints(&image_desc, mip_level, 1, 0, &footprint, &num_rows, &row_size,
+    device_.GetD3D12Device()->GetCopyableFootprints(&image_desc, subresource, 1, 0, &footprint, &num_rows, &row_size,
         &total_size);
 
     const UINT64 required_source_size = row_size * num_rows;
@@ -584,7 +587,7 @@ void D3D12CommandBuffer::UploadImage(ImagePtr dst, void const* data, size_t data
     D3D12_TEXTURE_COPY_LOCATION dst_location = {};
     dst_location.pResource = d3d12_dst->GetResource();
     dst_location.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    dst_location.SubresourceIndex = mip_level;
+    dst_location.SubresourceIndex = subresource;
 
     D3D12_TEXTURE_COPY_LOCATION src_location = {};
     src_location.pResource = d3d12_src->GetResource();

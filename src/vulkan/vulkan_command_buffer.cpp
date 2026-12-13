@@ -742,7 +742,8 @@ void VulkanCommandBuffer::CopyBufferToImage(ImagePtr dst, BufferPtr src)
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 }
 
-void VulkanCommandBuffer::UploadImage(ImagePtr dst, void const* data, size_t data_size, uint32_t mip_level)
+void VulkanCommandBuffer::UploadImage(ImagePtr dst, void const* data, size_t data_size, uint32_t mip_level,
+    uint32_t array_layer)
 {
     EndRendering();
 
@@ -750,6 +751,7 @@ void VulkanCommandBuffer::UploadImage(ImagePtr dst, void const* data, size_t dat
     THROW_IF(!vulkan_dst, "Image does not belong to the Vulkan backend");
     THROW_IF(!data || data_size == 0, "Image upload data is empty");
     THROW_IF(mip_level >= dst->GetMipCount(), "Image upload mip level is out of range");
+    THROW_IF(array_layer >= dst->GetArraySize(), "Image upload array layer is out of range");
 
     BufferPtr staging_buffer = device_.CreateBuffer(data_size, 1, BufferFlags::kCpuAccess);
     void* mapped_data = staging_buffer->Map();
@@ -761,7 +763,7 @@ void VulkanCommandBuffer::UploadImage(ImagePtr dst, void const* data, size_t dat
     VkBufferImageCopy region{};
     region.imageSubresource.aspectMask = GetImageAspect(*dst);
     region.imageSubresource.mipLevel = mip_level;
-    region.imageSubresource.baseArrayLayer = 0;
+    region.imageSubresource.baseArrayLayer = array_layer;
     region.imageSubresource.layerCount = 1;
     region.imageExtent = {MipExtent(vulkan_dst->GetWidth(), mip_level), MipExtent(vulkan_dst->GetHeight(), mip_level), 1};
 

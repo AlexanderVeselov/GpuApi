@@ -18,7 +18,9 @@ enum class ImageFlags : uint32_t
     /// Image can be sampled or otherwise read by shaders.
     kShaderResource = 1 << 2,
     /// Image can be read and written by shaders.
-    kStorage = 1 << 3
+    kStorage = 1 << 3,
+    /// Six-layer image sampled as a cube map (TextureCube).
+    kCubemap = 1 << 4
 };
 
 inline ImageFlags operator|(ImageFlags lhs, ImageFlags rhs)
