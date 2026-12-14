@@ -56,36 +56,33 @@ std::vector<uint32_t> D3D12DescriptorHeapAllocator::AllocateRange(uint32_t count
         return {};
     }
 
-    for (uint32_t first = 0; first + count <= capacity_; ++first)
+    // First fit. Restart past each allocated descriptor, and remove the range
+    // from the free list in one pass: both stay linear in the heap capacity.
+    uint32_t first = 0;
+    while (first + count <= capacity_)
     {
-        bool available = true;
-        for (uint32_t offset = 0; offset < count; ++offset)
+        uint32_t offset = 0;
+        while (offset < count && !allocated_[first + offset])
         {
-            if (allocated_[first + offset])
-            {
-                available = false;
-                break;
-            }
+            ++offset;
         }
 
-        if (!available)
+        if (offset < count)
         {
+            first += offset + 1;
             continue;
         }
 
-        std::vector<uint32_t> indices;
-        indices.reserve(count);
-        for (uint32_t offset = 0; offset < count; ++offset)
+        std::vector<uint32_t> indices(count);
+        for (offset = 0; offset < count; ++offset)
         {
-            uint32_t index = first + offset;
-            allocated_[index] = true;
-            auto free_it = std::find(free_list_.begin(), free_list_.end(), index);
-            assert(free_it != free_list_.end()
-                && "D3D12DescriptorHeapAllocator::AllocateRange: descriptor was not free");
-            free_list_.erase(free_it);
-            indices.push_back(index);
+            allocated_[first + offset] = true;
+            indices[offset] = first + offset;
         }
 
+        uint32_t const last = first + count;
+        free_list_.erase(std::remove_if(free_list_.begin(), free_list_.end(),
+            [first, last](uint32_t index) { return index >= first && index < last; }), free_list_.end());
         return indices;
     }
 
