@@ -519,6 +519,8 @@ void D3D12CommandBuffer::CopyBuffer(BufferPtr src, uint64_t src_offset, BufferPt
     TransitionBuffer(*d3d12_dst, D3D12_RESOURCE_STATE_COPY_DEST);
     cmd_list_->CopyBufferRegion(d3d12_dst->GetResource(), dst_offset, d3d12_src->GetResource(), src_offset, size);
     TransitionBuffer(*d3d12_dst, D3D12_RESOURCE_STATE_COMMON);
+    // Keep the source alive until the copy has executed, so the caller may release an upload buffer now.
+    staging_buffers_.push_back(std::move(src));
 }
 
 void D3D12CommandBuffer::CopyBufferToImage(ImagePtr dst, BufferPtr src)
@@ -573,30 +575,47 @@ void D3D12CommandBuffer::UploadImage(ImagePtr dst, void const* data, size_t data
         throw std::runtime_error("D3D12CommandBuffer::UploadImage: source image data is too small");
     }
 
-    BufferPtr staging_buffer = device_.CreateBuffer(total_size, 1, BufferFlags::kCpuAccess);
-    uint8_t* dst_data = static_cast<uint8_t*>(staging_buffer->Map());
-    uint8_t const* src_data = static_cast<uint8_t const*>(data);
-    for (UINT row = 0; row < num_rows; ++row)
-    {
-        std::memcpy(dst_data + footprint.Offset + footprint.Footprint.RowPitch * row, src_data + row_size * row,
-            static_cast<size_t>(row_size));
-    }
-    staging_buffer->Unmap();
-
-    D3D12Buffer* d3d12_src = static_cast<D3D12Buffer*>(staging_buffer.get());
-
     D3D12_TEXTURE_COPY_LOCATION dst_location = {};
     dst_location.pResource = d3d12_dst->GetResource();
     dst_location.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     dst_location.SubresourceIndex = subresource;
 
-    D3D12_TEXTURE_COPY_LOCATION src_location = {};
-    src_location.pResource = d3d12_src->GetResource();
-    src_location.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    src_location.PlacedFootprint = footprint;
+    // Copy a large 2D image in bands of rows, each from its own upload buffer: an upload buffer
+    // is mapped address space, and a 32-bit process may have no single block for the whole image.
+    constexpr UINT64 kBandBytes = 16ull << 20;
+    UINT const row_pitch = footprint.Footprint.RowPitch;
+    UINT const texel_rows_per_row = num_rows ? footprint.Footprint.Height / num_rows : 1;
+    UINT const band_rows = footprint.Footprint.Depth == 1 && texel_rows_per_row > 0
+        ? static_cast<UINT>((std::max<UINT64>)(1, kBandBytes / row_pitch)) : num_rows;
+    uint8_t const* src_data = static_cast<uint8_t const*>(data);
+    for (UINT first_row = 0; first_row < num_rows; first_row += band_rows)
+    {
+        UINT const rows = (std::min)(band_rows, num_rows - first_row);
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT band = footprint;
+        band.Offset = 0;
+        UINT64 band_size = total_size - footprint.Offset;
+        if (band_rows != num_rows)
+        {
+            band.Footprint.Height = rows * texel_rows_per_row;
+            band_size = UINT64(row_pitch) * (rows - 1) + row_size;
+        }
+        BufferPtr staging_buffer = device_.CreateBuffer(band_size, 1, BufferFlags::kCpuAccess);
+        uint8_t* dst_data = static_cast<uint8_t*>(staging_buffer->Map());
+        for (UINT row = 0; row < rows; ++row)
+        {
+            std::memcpy(dst_data + UINT64(row_pitch) * row, src_data + row_size * (first_row + row),
+                static_cast<size_t>(row_size));
+        }
+        staging_buffer->Unmap();
 
-    cmd_list_->CopyTextureRegion(&dst_location, 0, 0, 0, &src_location, nullptr);
-    staging_buffers_.push_back(std::move(staging_buffer));
+        D3D12_TEXTURE_COPY_LOCATION src_location = {};
+        src_location.pResource = static_cast<D3D12Buffer*>(staging_buffer.get())->GetResource();
+        src_location.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        src_location.PlacedFootprint = band;
+
+        cmd_list_->CopyTextureRegion(&dst_location, 0, first_row * texel_rows_per_row, 0, &src_location, nullptr);
+        staging_buffers_.push_back(std::move(staging_buffer));
+    }
 }
 
 void D3D12CommandBuffer::CopyImage(ImagePtr dst, ImagePtr src)
