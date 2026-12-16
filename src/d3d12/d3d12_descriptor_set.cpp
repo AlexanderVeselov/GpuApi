@@ -73,7 +73,10 @@ void D3D12DescriptorSet::BindAccelerationStructure(AccelerationStructure& accele
 
 void D3D12DescriptorSet::BindBuffer(D3D12Buffer& buffer, uint32_t binding, uint32_t space)
 {
-    D3D12Binding const& d3d12_binding = FindBinding(binding, space);
+    D3D12Binding const* found = FindBinding(binding, space);
+    if (!found)
+        return;
+    D3D12Binding const& d3d12_binding = *found;
     if (d3d12_binding.type != D3D12Binding::ResourceType::kBuffer)
     {
         throw std::runtime_error("D3D12DescriptorSet::BindBuffer: pipeline binding " + BindingName(binding, space)
@@ -134,7 +137,10 @@ void D3D12DescriptorSet::BindImage(D3D12Image& image, uint32_t binding, uint32_t
 
 void D3D12DescriptorSet::BindImage(D3D12Image& image, ImageView const& view, uint32_t binding, uint32_t space)
 {
-    D3D12Binding const& d3d12_binding = FindBinding(binding, space);
+    D3D12Binding const* found = FindBinding(binding, space);
+    if (!found)
+        return;
+    D3D12Binding const& d3d12_binding = *found;
     if (d3d12_binding.type != D3D12Binding::ResourceType::kImage)
     {
         throw std::runtime_error("D3D12DescriptorSet::BindImage: pipeline binding " + BindingName(binding, space)
@@ -153,7 +159,10 @@ void D3D12DescriptorSet::BindImage(D3D12Image& image, ImageView const& view, uin
 
 void D3D12DescriptorSet::BindImageArray(std::vector<ImageDescriptor> const& images, uint32_t binding, uint32_t space)
 {
-    D3D12Binding const& d3d12_binding = FindBinding(binding, space);
+    D3D12Binding const* found = FindBinding(binding, space);
+    if (!found)
+        return;
+    D3D12Binding const& d3d12_binding = *found;
     if (d3d12_binding.type != D3D12Binding::ResourceType::kImage)
     {
         throw std::runtime_error("D3D12DescriptorSet::BindImageArray: pipeline binding " + BindingName(binding, space)
@@ -185,7 +194,10 @@ void D3D12DescriptorSet::BindImageArray(std::vector<ImageDescriptor> const& imag
 
 void D3D12DescriptorSet::BindSampler(D3D12Sampler& sampler, uint32_t binding, uint32_t space)
 {
-    D3D12Binding const& d3d12_binding = FindBinding(binding, space);
+    D3D12Binding const* found = FindBinding(binding, space);
+    if (!found)
+        return;
+    D3D12Binding const& d3d12_binding = *found;
     if (d3d12_binding.type != D3D12Binding::ResourceType::kSampler)
     {
         throw std::runtime_error("D3D12DescriptorSet::BindSampler: pipeline binding " + BindingName(binding, space)
@@ -198,7 +210,10 @@ void D3D12DescriptorSet::BindSampler(D3D12Sampler& sampler, uint32_t binding, ui
 void D3D12DescriptorSet::BindAccelerationStructure(D3D12AccelerationStructure& acceleration_structure, uint32_t binding,
     uint32_t space)
 {
-    D3D12Binding const& d3d12_binding = FindBinding(binding, space);
+    D3D12Binding const* found = FindBinding(binding, space);
+    if (!found)
+        return;
+    D3D12Binding const& d3d12_binding = *found;
     if (d3d12_binding.type != D3D12Binding::ResourceType::kAccelerationStructure)
     {
         throw std::runtime_error("D3D12DescriptorSet::BindAccelerationStructure: pipeline binding "
@@ -271,17 +286,19 @@ void D3D12DescriptorSet::FreeGpuDescriptors(BoundDescriptor& descriptor)
     descriptor.gpu_descriptors.clear();
 }
 
-D3D12Binding const& D3D12DescriptorSet::FindBinding(uint32_t binding, uint32_t space) const
+D3D12Binding const* D3D12DescriptorSet::FindBinding(uint32_t binding, uint32_t space) const
 {
     for (D3D12Binding const& d3d12_binding : layout_.GetBindings())
     {
         if (d3d12_binding.binding == binding && d3d12_binding.space == space
             && d3d12_binding.descriptor_type == D3D12Binding::DescriptorType::kDescriptorTable)
         {
-            return d3d12_binding;
+            return &d3d12_binding;
         }
     }
 
+    if (skip_missing_bindings_)
+        return nullptr;
     throw std::runtime_error("D3D12DescriptorSet: pipeline layout binding " + BindingName(binding, space)
         + " was not found");
 }

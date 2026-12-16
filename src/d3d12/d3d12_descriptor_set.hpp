@@ -65,7 +65,8 @@ public:
 private:
     void UnregisterBuffers(BoundDescriptor& descriptor);
     void FreeGpuDescriptors(BoundDescriptor& descriptor);
-    D3D12Binding const& FindBinding(uint32_t binding, uint32_t space) const;
+    // nullptr when the binding is missing and skip_missing_bindings_ is set.
+    D3D12Binding const* FindBinding(uint32_t binding, uint32_t space) const;
     BoundDescriptor& FindOrCreateBoundDescriptor(D3D12Binding const& binding);
     void BindDescriptor(D3D12Binding const& binding, D3D12Descriptor cpu_descriptor);
     void BindDescriptors(D3D12Binding const& binding, std::vector<D3D12Descriptor> cpu_descriptors);

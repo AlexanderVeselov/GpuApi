@@ -48,7 +48,8 @@ private:
         uint32_t space = 0;
     };
 
-    VulkanBinding const& FindBinding(uint32_t binding, uint32_t space) const;
+    // nullptr when the binding is missing and skip_missing_bindings_ is set.
+    VulkanBinding const* FindBinding(uint32_t binding, uint32_t space) const;
     void UnregisterBuffers();
     void CreateDescriptorPool();
     void AllocateDescriptorSets();

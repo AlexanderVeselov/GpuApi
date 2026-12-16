@@ -48,7 +48,10 @@ void VulkanDescriptorSet::BindBuffer(Buffer& buffer, uint32_t binding, uint32_t 
     auto* vulkan_buffer = dynamic_cast<VulkanBuffer*>(&buffer);
     THROW_IF(!vulkan_buffer, "Buffer does not belong to the Vulkan backend");
 
-    VulkanBinding const& vulkan_binding = FindBinding(binding, space);
+    VulkanBinding const* found = FindBinding(binding, space);
+    if (!found)
+        return;
+    VulkanBinding const& vulkan_binding = *found;
     if (vulkan_binding.resource_type != ShaderResourceType::kBuffer)
     {
         throw std::runtime_error("VulkanDescriptorSet::BindBuffer: pipeline binding " + BindingName(binding, space)
@@ -140,7 +143,10 @@ void VulkanDescriptorSet::BindImage(Image& image, ImageView const& view, uint32_
     auto* vulkan_image = dynamic_cast<VulkanImage*>(&image);
     THROW_IF(!vulkan_image, "Image does not belong to the Vulkan backend");
 
-    VulkanBinding const& vulkan_binding = FindBinding(binding, space);
+    VulkanBinding const* found = FindBinding(binding, space);
+    if (!found)
+        return;
+    VulkanBinding const& vulkan_binding = *found;
     if (vulkan_binding.resource_type != ShaderResourceType::kImage)
     {
         throw std::runtime_error("VulkanDescriptorSet::BindImage: pipeline binding " + BindingName(binding, space)
@@ -165,7 +171,10 @@ void VulkanDescriptorSet::BindImage(Image& image, ImageView const& view, uint32_
 
 void VulkanDescriptorSet::BindImageArray(std::vector<ImageDescriptor> const& images, uint32_t binding, uint32_t space)
 {
-    VulkanBinding const& vulkan_binding = FindBinding(binding, space);
+    VulkanBinding const* found = FindBinding(binding, space);
+    if (!found)
+        return;
+    VulkanBinding const& vulkan_binding = *found;
     if (vulkan_binding.resource_type != ShaderResourceType::kImage)
     {
         throw std::runtime_error("VulkanDescriptorSet::BindImageArray: pipeline binding " + BindingName(binding, space)
@@ -219,7 +228,10 @@ void VulkanDescriptorSet::BindSampler(Sampler& sampler, uint32_t binding, uint32
     auto* vulkan_sampler = dynamic_cast<VulkanSampler*>(&sampler);
     THROW_IF(!vulkan_sampler, "Sampler does not belong to the Vulkan backend");
 
-    VulkanBinding const& vulkan_binding = FindBinding(binding, space);
+    VulkanBinding const* found = FindBinding(binding, space);
+    if (!found)
+        return;
+    VulkanBinding const& vulkan_binding = *found;
     if (vulkan_binding.resource_type != ShaderResourceType::kSampler)
     {
         throw std::runtime_error("VulkanDescriptorSet::BindSampler: pipeline binding " + BindingName(binding, space)
@@ -247,7 +259,10 @@ void VulkanDescriptorSet::BindAccelerationStructure(AccelerationStructure& accel
     auto* vulkan_acceleration_structure = dynamic_cast<VulkanAccelerationStructure*>(&acceleration_structure);
     THROW_IF(!vulkan_acceleration_structure, "Acceleration structure does not belong to the Vulkan backend");
 
-    VulkanBinding const& vulkan_binding = FindBinding(binding, space);
+    VulkanBinding const* found = FindBinding(binding, space);
+    if (!found)
+        return;
+    VulkanBinding const& vulkan_binding = *found;
     if (vulkan_binding.resource_type != ShaderResourceType::kAccelerationStructure)
     {
         throw std::runtime_error("VulkanDescriptorSet::BindAccelerationStructure: pipeline binding "
@@ -313,17 +328,19 @@ void VulkanDescriptorSet::UnregisterBuffers()
     buffer_bindings_.clear();
 }
 
-VulkanBinding const& VulkanDescriptorSet::FindBinding(uint32_t binding, uint32_t space) const
+VulkanBinding const* VulkanDescriptorSet::FindBinding(uint32_t binding, uint32_t space) const
 {
     for (VulkanBinding const& vulkan_binding : layout_.GetBindings())
     {
         if (vulkan_binding.binding == binding && vulkan_binding.set == space
             && vulkan_binding.descriptor_type == ShaderDescriptorType::kDescriptorTable)
         {
-            return vulkan_binding;
+            return &vulkan_binding;
         }
     }
 
+    if (skip_missing_bindings_)
+        return nullptr;
     throw std::runtime_error("VulkanDescriptorSet: pipeline layout binding " + BindingName(binding, space)
         + " was not found");
 }

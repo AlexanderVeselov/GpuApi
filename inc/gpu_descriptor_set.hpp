@@ -43,6 +43,13 @@ public:
 
     /// Removes all bindings from this descriptor set.
     virtual void Clear() = 0;
+
+    /// Ignore binds of registers the pipeline layout does not use, instead of throwing. Lets one
+    /// list of binds serve pipelines whose shaders read only part of the resources.
+    void SetSkipMissingBindings(bool skip) { skip_missing_bindings_ = skip; }
+
+protected:
+    bool skip_missing_bindings_ = false;
 };
 
 }  // namespace gpu
