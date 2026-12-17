@@ -123,7 +123,7 @@ D3D12DescriptorManager::D3D12DescriptorManager(D3D12Device& device)
     , cpu_rtv_(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 8192, false)
     , cpu_dsv_(device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 4096, false)
     , cpu_sampler_(device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 2048, false)
-    , gpu_cbv_srv_uav_(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 65536, true)
+    , gpu_cbv_srv_uav_(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 262144, true)
     , gpu_sampler_(device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 2048, true)
 {
 }
