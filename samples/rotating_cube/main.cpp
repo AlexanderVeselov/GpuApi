@@ -227,18 +227,12 @@ int main()
             gpu::ImagePtr swapchain_image = swapchain->GetCurrentImage();
             gpu::CommandBufferPtr cmd_buffer = queue.CreateCommandBuffer();
 
-            // Clear color through transfer layout, then render through render-target layout.
+            // Clears need the render-target layout, like the draws after them.
             cmd_buffer->TransitionBarrier(
-                swapchain_image, gpu::ImageLayout::kPresent, gpu::ImageLayout::kCopyDst);
+                swapchain_image, gpu::ImageLayout::kPresent, gpu::ImageLayout::kRenderTarget);
             cmd_buffer->ClearImage(swapchain_image, 0.04f, 0.05f, 0.08f, 1.0f);
-            cmd_buffer->TransitionBarrier(
-                swapchain_image, gpu::ImageLayout::kCopyDst, gpu::ImageLayout::kRenderTarget);
-
-            // Depth clear also uses transfer layout before binding the image as a depth target.
-            cmd_buffer->TransitionBarrier(depth_image, depth_layout, gpu::ImageLayout::kCopyDst);
+            cmd_buffer->TransitionBarrier(depth_image, depth_layout, gpu::ImageLayout::kRenderTarget);
             cmd_buffer->ClearDepthImage(depth_image, 1.0f);
-            cmd_buffer->TransitionBarrier(
-                depth_image, gpu::ImageLayout::kCopyDst, gpu::ImageLayout::kRenderTarget);
             depth_layout = gpu::ImageLayout::kRenderTarget;
 
             // Bind state and issue the indexed cube draw.

@@ -21,8 +21,7 @@ reflected with SPIRV-Reflect.
 - Swapchain creation from a Win32 window handle
 - Command buffers for draw, dispatch, copies, clears, barriers, render target binding, viewport and scissor
 - Runtime pipeline hot reload through `Device::ReloadPipelines`
-- Shader cache in memory and on disk, and parallel compilation, for Direct3D 12 (`Api::SetShaderCachePath`,
-  `Api::PrecompileShaders`)
+- Shader cache in memory and on disk, and parallel compilation (`Api::SetShaderCachePath`, `Api::PrecompileShaders`)
 - Hardware ray tracing support through Ray Query acceleration structures
 - [Dear ImGui](https://github.com/ocornut/imgui) integration for both backends
 
@@ -30,12 +29,13 @@ reflected with SPIRV-Reflect.
 
 ```text
 inc/                     Public backend-independent API
-src/common/              Shared API helpers, pipeline reload and shader reflection types
+src/common/              Shared shader compilation and cache, upload pages, pipeline reload and reflection types
 src/d3d12/               Direct3D 12 backend
 src/vulkan/              Vulkan backend
 samples/hello_triangle/  Graphics pipeline sample
 samples/rotating_cube/   Indexed graphics and depth-buffer sample
 samples/shadertoy/       Compute pipeline sample
+tests/                   Runs the same code on both backends and compares the results
 third_party/             Bundled DXC, GLFW binaries and SPIRV-Reflect
 ```
 
@@ -117,6 +117,30 @@ Switching backends is a one-line change:
 auto api = gpu::Api::Create(gpu::ApiType::kD3D12);
 // or
 auto api = gpu::Api::Create(gpu::ApiType::kVulkan);
+```
+
+## Shaders for Both Backends
+
+The backends behave alike, with buffer packing, clip space, `SV_InstanceID` and `SV_Position.w` as in
+Direct3D. HLSL needs a few conventions to compile for both:
+
+- Declare root constants as `ROOT_CONSTANTS ConstantBuffer<T> g_RootConstants : register(...)`. The macro
+  makes them push constants in Vulkan.
+- Declare storage images as `IMAGE_FORMAT("rgba8") RWTexture2D<float4> ...`, with the format of the image.
+  Vulkan needs it; without the macro DXC derives a format from the element type.
+- Give every resource of a register space its own number, whatever its register type: `t0` and `b0` in one
+  space are the same Vulkan binding.
+- `SV_VertexID` includes the first vertex or vertex offset of the draw in Vulkan, but not in Direct3D 12.
+
+The Vulkan backend needs a Vulkan 1.3 device. Its backbuffers take the size of the window when it is
+resized; the Direct3D 12 ones keep their size and are stretched.
+
+## Tests
+
+```powershell
+cmake -S . -B build -DGPU_API_BUILD_TESTS=ON
+cmake --build build --config Release --target GpuApiTests
+build\tests\Release\GpuApiTests.exe --window
 ```
 
 ## Samples

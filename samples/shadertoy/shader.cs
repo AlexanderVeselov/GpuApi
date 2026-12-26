@@ -1,4 +1,4 @@
-RWTexture2D<float4> g_Output : register(u0);
+IMAGE_FORMAT("rgba8") RWTexture2D<float4> g_Output : register(u0);
 
 [numthreads(8, 8, 1)]
 void main(uint3 dispatch_thread_id : SV_DispatchThreadID)

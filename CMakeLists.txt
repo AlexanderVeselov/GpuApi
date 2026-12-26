@@ -10,6 +10,7 @@ endif()
 
 option(GPU_API_BUILD_VULKAN "Build the Vulkan backend" ON)
 option(GPU_API_BUILD_SAMPLES "Build GpuApi samples" ON)
+option(GPU_API_BUILD_TESTS "Build the tests that compare the backends" OFF)
 
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     set(GPU_API_ARCH_DIR x64)
@@ -227,8 +228,9 @@ target_include_directories(GpuApi PRIVATE src/third_party_compat)
 target_include_directories(GpuApi PRIVATE third_party/glfw/include)
 target_include_directories(GpuApi PRIVATE third_party/imgui)
 if(MSVC)
+    # Standard containers cross the API, so the users need the same layout.
+    target_compile_definitions(GpuApi PUBLIC $<$<CONFIG:Debug>:_HAS_ITERATOR_DEBUGGING=0>)
     target_compile_definitions(GpuApi PRIVATE
-        $<$<CONFIG:Debug>:_HAS_ITERATOR_DEBUGGING=0>
         _ALLOW_RUNTIME_LIBRARY_MISMATCH
         _ALLOW_ITERATOR_DEBUG_LEVEL_MISMATCH
         _ALLOW_MSC_VER_MISMATCH
@@ -251,4 +253,8 @@ endif()
 
 if(GPU_API_BUILD_SAMPLES)
     add_subdirectory(samples)
+endif()
+
+if(GPU_API_BUILD_TESTS)
+    add_subdirectory(tests)
 endif()

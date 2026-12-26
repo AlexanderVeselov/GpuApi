@@ -30,6 +30,8 @@ GLFWwindow* CreateWindow(uint32_t width, uint32_t height)
         throw std::runtime_error("Failed to init GLFW");
     }
 
+    // Without this GLFW gives the window an OpenGL context, and no swapchain can be created for it.
+    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     GLFWwindow* window = glfwCreateWindow((int)width, (int)height, "Shadertoy", nullptr, nullptr);
     if (!window)
     {
@@ -97,7 +99,6 @@ int main()
                 swapchain_image, gpu::ImageLayout::kCopyDst, gpu::ImageLayout::kPresent);
             queue.Submit(std::move(cmd_buffer));
             swapchain->Present();
-            glfwSwapBuffers(window);
         }
     }
     catch (std::exception const& ex)

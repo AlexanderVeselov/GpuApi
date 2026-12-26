@@ -1,0 +1,20 @@
+struct Input
+{
+    float4 position : SV_Position;
+    float4 color : TEXCOORD0;
+    float instance : TEXCOORD1;
+};
+
+struct Output
+{
+    float4 color : SV_Target0;
+    float4 data : SV_Target1;
+};
+
+Output main(Input input, bool front : SV_IsFrontFace)
+{
+    Output output;
+    output.color = input.color;
+    output.data = float4(input.position.w, front ? 1.0f : 0.25f, input.instance, input.position.y / 64.0f);
+    return output;
+}
