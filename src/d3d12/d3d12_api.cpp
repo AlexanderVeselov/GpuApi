@@ -132,4 +132,14 @@ void D3D12Api::SetShaderPath(char const* shader_path)
     shader_manager_.SetShaderPath(shader_path);
 }
 
+void D3D12Api::SetShaderCachePath(char const* cache_path)
+{
+    shader_manager_.SetCachePath(cache_path);
+}
+
+void D3D12Api::PrecompileShaders()
+{
+    shader_manager_.PrecompileShaders();
+}
+
 }  // namespace gpu

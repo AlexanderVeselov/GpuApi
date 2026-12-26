@@ -17,6 +17,8 @@ public:
     DevicePtr CreateDevice() override;
     DevicePtr CreateDevice(uint32_t adapter_index);
     void SetShaderPath(char const* shader_path) override;
+    void SetShaderCachePath(char const* cache_path) override;
+    void PrecompileShaders() override;
 
     IDXGIFactory4* GetDXGIFactory() const { return dxgi_factory_.Get(); }
     D3D12ShaderManager& GetShaderManager() { return shader_manager_; }

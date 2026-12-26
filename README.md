@@ -21,6 +21,8 @@ reflected with SPIRV-Reflect.
 - Swapchain creation from a Win32 window handle
 - Command buffers for draw, dispatch, copies, clears, barriers, render target binding, viewport and scissor
 - Runtime pipeline hot reload through `Device::ReloadPipelines`
+- Shader cache in memory and on disk, and parallel compilation, for Direct3D 12 (`Api::SetShaderCachePath`,
+  `Api::PrecompileShaders`)
 - Hardware ray tracing support through Ray Query acceleration structures
 - [Dear ImGui](https://github.com/ocornut/imgui) integration for both backends
 
