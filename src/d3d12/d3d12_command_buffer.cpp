@@ -681,13 +681,12 @@ void D3D12CommandBuffer::BindDescriptorsGraphics()
            "D3D12CommandBuffer::BindDescriptorsGraphics: descriptor set layout must match the "
            "current graphics pipeline layout");
 
-    D3D12DescriptorManager& descriptor_manager = device_.GetDescriptorManager();
+    KeepDescriptors();
     for (D3D12DescriptorSet::BoundDescriptor const& descriptor : current_descriptor_set_->GetBoundDescriptors())
     {
-        assert(!descriptor.gpu_descriptors.empty()
+        assert(descriptor.gpu_range
             && "D3D12CommandBuffer::BindDescriptorsGraphics: descriptor set has no GPU descriptors");
-        cmd_list_->SetGraphicsRootDescriptorTable(descriptor.root_parameter_index,
-            descriptor_manager.GetGPU(descriptor.gpu_descriptors.front()));
+        cmd_list_->SetGraphicsRootDescriptorTable(descriptor.root_parameter_index, descriptor.gpu_range->GetGPU());
     }
 }
 
@@ -710,13 +709,26 @@ void D3D12CommandBuffer::BindDescriptorsCompute()
            "D3D12CommandBuffer::BindDescriptorsCompute: descriptor set layout must match the "
            "current compute pipeline layout");
 
-    D3D12DescriptorManager& descriptor_manager = device_.GetDescriptorManager();
+    KeepDescriptors();
     for (D3D12DescriptorSet::BoundDescriptor const& descriptor : current_descriptor_set_->GetBoundDescriptors())
     {
-        assert(!descriptor.gpu_descriptors.empty()
+        assert(descriptor.gpu_range
             && "D3D12CommandBuffer::BindDescriptorsCompute: descriptor set has no GPU descriptors");
-        cmd_list_->SetComputeRootDescriptorTable(descriptor.root_parameter_index,
-            descriptor_manager.GetGPU(descriptor.gpu_descriptors.front()));
+        cmd_list_->SetComputeRootDescriptorTable(descriptor.root_parameter_index, descriptor.gpu_range->GetGPU());
+    }
+}
+
+void D3D12CommandBuffer::KeepDescriptors()
+{
+    // Most draws repeat bindings that are kept already.
+    if (!kept_bindings_.insert(current_descriptor_set_->GetVersion()).second)
+    {
+        return;
+    }
+
+    for (D3D12DescriptorSet::BoundDescriptor const& descriptor : current_descriptor_set_->GetBoundDescriptors())
+    {
+        descriptor_ranges_.push_back(descriptor.gpu_range);
     }
 }
 

@@ -34,7 +34,9 @@ TResource& CastResource(TBase& resource, char const* function_name)
 }
 
 D3D12DescriptorSet::D3D12DescriptorSet(D3D12Device& device, D3D12PipelineLayout const& layout)
-    : descriptor_manager_(device.GetDescriptorManager()), layout_(layout)
+    : descriptor_manager_(device.GetDescriptorManager())
+    , layout_(layout)
+    , version_(descriptor_manager_.NextBindingsVersion())
 {
 }
 
@@ -234,9 +236,9 @@ void D3D12DescriptorSet::Clear()
     for (BoundDescriptor& descriptor : descriptors_)
     {
         UnregisterBuffers(descriptor);
-        FreeGpuDescriptors(descriptor);
     }
     descriptors_.clear();
+    version_ = descriptor_manager_.NextBindingsVersion();
 }
 
 void D3D12DescriptorSet::UnregisterBuffers(BoundDescriptor& descriptor)
@@ -275,15 +277,6 @@ void D3D12DescriptorSet::UnregisterBuffers(BoundDescriptor& descriptor)
         }
     }
     descriptor.buffers.clear();
-}
-
-void D3D12DescriptorSet::FreeGpuDescriptors(BoundDescriptor& descriptor)
-{
-    for (D3D12Descriptor gpu_descriptor : descriptor.gpu_descriptors)
-    {
-        descriptor_manager_.Free(gpu_descriptor);
-    }
-    descriptor.gpu_descriptors.clear();
 }
 
 D3D12Binding const* D3D12DescriptorSet::FindBinding(uint32_t binding, uint32_t space) const
@@ -362,15 +355,16 @@ void D3D12DescriptorSet::BindDescriptors(D3D12Binding const& binding, std::vecto
         break;
     }
 
+    // Command buffers that used the replaced descriptors keep them until they have finished.
     BoundDescriptor& descriptor = FindOrCreateBoundDescriptor(binding);
-    FreeGpuDescriptors(descriptor);
     descriptor.cpu_descriptors = std::move(cpu_descriptors);
-    descriptor.gpu_descriptors = std::move(gpu_descriptors);
+    descriptor.gpu_range = std::make_shared<D3D12DescriptorRange>(descriptor_manager_, std::move(gpu_descriptors));
+    version_ = descriptor_manager_.NextBindingsVersion();
 }
 
 void D3D12DescriptorSet::RefreshDescriptors(BoundDescriptor const& descriptor)
 {
-    if (descriptor.cpu_descriptors.empty() || descriptor.gpu_descriptors.empty())
+    if (descriptor.cpu_descriptors.empty() || !descriptor.gpu_range)
     {
         return;
     }
@@ -378,10 +372,10 @@ void D3D12DescriptorSet::RefreshDescriptors(BoundDescriptor const& descriptor)
     switch (descriptor.cpu_descriptors.front().heap)
     {
     case D3D12DescriptorHeapId::CPU_CBV_SRV_UAV:
-        descriptor_manager_.CopyToExistingGPUCBVSRVUAV(descriptor.gpu_descriptors, descriptor.cpu_descriptors);
+        descriptor_manager_.CopyToExistingGPUCBVSRVUAV(descriptor.gpu_range->GetDescriptors(), descriptor.cpu_descriptors);
         break;
     case D3D12DescriptorHeapId::CPU_SAMPLER:
-        descriptor_manager_.CopyToExistingGPUSampler(descriptor.gpu_descriptors, descriptor.cpu_descriptors);
+        descriptor_manager_.CopyToExistingGPUSampler(descriptor.gpu_range->GetDescriptors(), descriptor.cpu_descriptors);
         break;
     default:
         assert(false && "D3D12DescriptorSet::RefreshDescriptors: unsupported descriptor heap");

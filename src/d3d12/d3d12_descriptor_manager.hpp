@@ -2,6 +2,8 @@
 
 #include "d3d12_common.hpp"
 #include <cstdint>
+#include <memory>
+#include <utility>
 #include <vector>
 
 namespace gpu
@@ -34,6 +36,7 @@ public:
         bool shader_visible);
 
     uint32_t Allocate();
+    /// Returns nothing when the heap has no contiguous range of this size.
     std::vector<uint32_t> AllocateRange(uint32_t count);
     void Free(uint32_t index);
 
@@ -84,10 +87,14 @@ public:
     void CopyToExistingGPUCBVSRVUAV(std::vector<D3D12Descriptor> const& dst, std::vector<D3D12Descriptor> const& src);
     void CopyToExistingGPUSampler(std::vector<D3D12Descriptor> const& dst, std::vector<D3D12Descriptor> const& src);
 
+    /// A number that no descriptor set has used for its bindings before.
+    uint64_t NextBindingsVersion() { return ++last_bindings_version_; }
+
     ID3D12DescriptorHeap* GetGPUCBVSRVUAVHeap() const;
     ID3D12DescriptorHeap* GetGPUSamplerHeap() const;
 
 private:
+    std::vector<D3D12Descriptor> AllocateGPURange(D3D12DescriptorHeapId heap, uint32_t count);
     D3D12DescriptorHeapAllocator& GetAllocator(D3D12DescriptorHeapId heap);
     D3D12DescriptorHeapAllocator const& GetAllocator(D3D12DescriptorHeapId heap) const;
 
@@ -101,5 +108,38 @@ private:
 
     D3D12DescriptorHeapAllocator gpu_cbv_srv_uav_;
     D3D12DescriptorHeapAllocator gpu_sampler_;
+
+    uint64_t last_bindings_version_ = 0;
 };
+
+/// Contiguous descriptors in a shader-visible heap. A descriptor set and the command buffers that use
+/// its descriptors own them together: they are free again after the GPU has read them.
+class D3D12DescriptorRange
+{
+public:
+    D3D12DescriptorRange(D3D12DescriptorManager& manager, std::vector<D3D12Descriptor> descriptors)
+        : manager_(manager), descriptors_(std::move(descriptors))
+    {
+    }
+
+    ~D3D12DescriptorRange()
+    {
+        for (D3D12Descriptor descriptor : descriptors_)
+        {
+            manager_.Free(descriptor);
+        }
+    }
+
+    D3D12DescriptorRange(D3D12DescriptorRange const&) = delete;
+    D3D12DescriptorRange& operator=(D3D12DescriptorRange const&) = delete;
+
+    std::vector<D3D12Descriptor> const& GetDescriptors() const { return descriptors_; }
+    D3D12_GPU_DESCRIPTOR_HANDLE GetGPU() const { return manager_.GetGPU(descriptors_.front()); }
+
+private:
+    D3D12DescriptorManager& manager_;
+    std::vector<D3D12Descriptor> descriptors_;
+};
+
+using D3D12DescriptorRangePtr = std::shared_ptr<D3D12DescriptorRange>;
 }  // namespace gpu

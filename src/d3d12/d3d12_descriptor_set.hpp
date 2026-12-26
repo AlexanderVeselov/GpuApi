@@ -27,7 +27,7 @@ public:
         uint32_t root_parameter_index = 0;
 
         std::vector<D3D12Descriptor> cpu_descriptors;
-        std::vector<D3D12Descriptor> gpu_descriptors;
+        D3D12DescriptorRangePtr gpu_range;
         std::vector<D3D12Buffer*> buffers;
     };
 
@@ -59,12 +59,13 @@ public:
 
     D3D12PipelineLayout const& GetLayout() const { return layout_; }
     std::vector<BoundDescriptor> const& GetBoundDescriptors() const { return descriptors_; }
+    /// Changes with every binding. No two sets have the same version.
+    uint64_t GetVersion() const { return version_; }
 
     void Clear() override;
 
 private:
     void UnregisterBuffers(BoundDescriptor& descriptor);
-    void FreeGpuDescriptors(BoundDescriptor& descriptor);
     // nullptr when the binding is missing and skip_missing_bindings_ is set.
     D3D12Binding const* FindBinding(uint32_t binding, uint32_t space) const;
     BoundDescriptor& FindOrCreateBoundDescriptor(D3D12Binding const& binding);
@@ -76,6 +77,7 @@ private:
     D3D12DescriptorManager& descriptor_manager_;
     D3D12PipelineLayout const& layout_;
     std::vector<BoundDescriptor> descriptors_;
+    uint64_t version_ = 0;
 };
 
 }  // namespace gpu

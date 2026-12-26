@@ -5,6 +5,8 @@
 #include "d3d12_upload_pool.hpp"
 #include "gpu_command_buffer.hpp"
 
+#include <cstdint>
+#include <unordered_set>
 #include <vector>
 
 namespace gpu
@@ -66,10 +68,14 @@ public:
 
     void Close();
 
+    /// Applies the current descriptor set for native draws. Draw and DrawIndexed do it themselves.
+    void BindDescriptorsGraphics();
+
 private:
     void BindDescriptorHeaps();
-    void BindDescriptorsGraphics();
     void BindDescriptorsCompute();
+    /// Keeps the current set's descriptors until the GPU is done with this command buffer.
+    void KeepDescriptors();
     void TransitionBuffer(D3D12Buffer& buffer, D3D12_RESOURCE_STATES state_after);
 
 private:
@@ -87,6 +93,9 @@ private:
     std::vector<BufferPtr> staging_buffers_;
     /// The upload memory the recorded copies read, kept until the GPU is done with them.
     std::vector<D3D12UploadPool::PagePtr> upload_pages_;
+    std::vector<D3D12DescriptorRangePtr> descriptor_ranges_;
+    /// The versions of the descriptor sets whose descriptors are in descriptor_ranges_.
+    std::unordered_set<uint64_t> kept_bindings_;
 };
 
 }  // namespace gpu

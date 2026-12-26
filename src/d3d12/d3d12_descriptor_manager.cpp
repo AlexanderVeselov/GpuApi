@@ -86,9 +86,7 @@ std::vector<uint32_t> D3D12DescriptorHeapAllocator::AllocateRange(uint32_t count
         return indices;
     }
 
-    throw std::runtime_error(
-        "D3D12DescriptorHeapAllocator::AllocateRange: descriptor heap does "
-        "not have a large enough contiguous range");
+    return {};
 }
 
 void D3D12DescriptorHeapAllocator::Free(uint32_t index)
@@ -160,24 +158,35 @@ D3D12Descriptor D3D12DescriptorManager::AllocateGPUSampler()
 
 std::vector<D3D12Descriptor> D3D12DescriptorManager::AllocateGPUCBVSRVUAV(uint32_t count)
 {
-    std::vector<uint32_t> indices = gpu_cbv_srv_uav_.AllocateRange(count);
-    std::vector<D3D12Descriptor> descriptors;
-    descriptors.reserve(indices.size());
-    for (uint32_t index : indices)
-    {
-        descriptors.push_back({D3D12DescriptorHeapId::GPU_CBV_SRV_UAV, index});
-    }
-    return descriptors;
+    return AllocateGPURange(D3D12DescriptorHeapId::GPU_CBV_SRV_UAV, count);
 }
 
 std::vector<D3D12Descriptor> D3D12DescriptorManager::AllocateGPUSampler(uint32_t count)
 {
-    std::vector<uint32_t> indices = gpu_sampler_.AllocateRange(count);
+    return AllocateGPURange(D3D12DescriptorHeapId::GPU_SAMPLER, count);
+}
+
+std::vector<D3D12Descriptor> D3D12DescriptorManager::AllocateGPURange(D3D12DescriptorHeapId heap, uint32_t count)
+{
+    D3D12DescriptorHeapAllocator& allocator = GetAllocator(heap);
+    std::vector<uint32_t> indices = allocator.AllocateRange(count);
+    if (indices.empty())
+    {
+        // Submitted command buffers may still own descriptors that their sets have replaced.
+        device_.WaitIdle();
+        indices = allocator.AllocateRange(count);
+    }
+    if (indices.empty())
+    {
+        throw std::runtime_error(
+            "D3D12DescriptorManager::AllocateGPURange: descriptor heap does not have a large enough contiguous range");
+    }
+
     std::vector<D3D12Descriptor> descriptors;
     descriptors.reserve(indices.size());
     for (uint32_t index : indices)
     {
-        descriptors.push_back({D3D12DescriptorHeapId::GPU_SAMPLER, index});
+        descriptors.push_back({heap, index});
     }
     return descriptors;
 }

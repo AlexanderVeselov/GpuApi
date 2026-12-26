@@ -620,8 +620,7 @@ Values TestDescriptorSets(Backend& backend)
             commands.BindPipeline(pipeline);
             commands.BindDescriptorSet(set);
             commands.Draw(3);
-            // The recorded draw keeps its bindings, the next one sees the new ones. The D3D12 backend
-            // allows for this once per binding and command buffer, then it reuses the first descriptor.
+            // The recorded draw keeps its bindings, the next one sees the new ones.
             set->BindBuffer(*right, 0);
             commands.Draw(3);
             // A set serves every pipeline with the same layout.
@@ -660,6 +659,61 @@ Values TestDescriptorSets(Backend& backend)
                 commands.Dispatch(1, 1, 1);
             });
         Append(values, backend.Read(output));
+    }
+    return values;
+}
+
+Values TestRebinding(Backend& backend)
+{
+    // Recorded draws keep their descriptors however often the set changes, and when it is destroyed.
+    constexpr int kColumns = 9;
+    Scene scene(backend);
+    GraphicsPipelinePtr pipeline = backend.Dev().CreateGraphicsPipeline(scene.desc);
+    std::vector<BufferPtr> transforms;
+    for (int row = 0; row < 2; ++row)
+    {
+        for (int column = 0; column < kColumns; ++column)
+        {
+            // The first triangle is centered at (-0.5, -0.27).
+            transforms.push_back(backend.MakeBuffer<float>(
+                {-0.8f + 0.2f * column + 0.1f, (row == 0 ? 0.5f : -0.5f) + 0.05f, 0.2f, 1.0f}, BufferFlags::kConstant, 16));
+        }
+    }
+
+    CommandBufferPtr commands = backend.Graphics().CreateCommandBuffer();
+    scene.Begin(*commands);
+    commands->BindPipeline(pipeline);
+    DescriptorSetPtr set = pipeline->CreateDescriptorSet();
+    commands->BindDescriptorSet(set);
+    for (int column = 0; column < kColumns; ++column)
+    {
+        set->BindBuffer(*transforms[column], 0);
+        commands->Draw(3);
+    }
+    for (int column = 0; column < kColumns; ++column)
+    {
+        DescriptorSetPtr temporary = pipeline->CreateDescriptorSet();
+        temporary->BindBuffer(*transforms[kColumns + column], 0);
+        commands->BindDescriptorSet(temporary);
+        commands->Draw(3);
+    }
+    commands->BindDescriptorSet(set);
+    scene.End(*commands);
+    backend.Graphics().Submit(std::move(commands));
+    // Takes the descriptors that are free before the draws have run.
+    set->BindBuffer(*transforms[0], 0);
+    backend.Graphics().WaitIdle();
+
+    Values values = backend.ReadImage(*scene.data, Scene::kSize, Scene::kSize);
+    for (int row = 0; row < 2; ++row)
+    {
+        for (int column = 0; column < kColumns; ++column)
+        {
+            uint32_t const x = uint32_t((0.2f + 0.2f * column) * 0.5f * Scene::kSize);
+            uint32_t const y = row == 0 ? Scene::kSize / 4 : Scene::kSize * 3 / 4;
+            Require(values[(y * Scene::kSize + x) * 4] > 0.0f,
+                "the draw in row " + std::to_string(row) + ", column " + std::to_string(column) + " lost its descriptors");
+        }
     }
     return values;
 }
@@ -950,6 +1004,7 @@ constexpr Test kTests[] = {
     {"draw_indexed", TestDrawIndexed},
     {"blending", TestBlending},
     {"descriptor_sets", TestDescriptorSets},
+    {"rebinding", TestRebinding},
     {"depth_prepass", TestDepthPrepass},
     {"copies", TestCopies},
     {"release", TestRelease},
