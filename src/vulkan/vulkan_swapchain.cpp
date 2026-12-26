@@ -4,6 +4,7 @@
 #include "vulkan_device.hpp"
 #include "vulkan_exception.hpp"
 #include "vulkan_image.hpp"
+#include "vulkan_queue.hpp"
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -73,25 +74,33 @@ static uint32_t Clamp(uint32_t value, uint32_t min_value, uint32_t max_value)
 
 VulkanSwapchain::VulkanSwapchain(VulkanDevice& device, void* window_native_handle, uint32_t width, uint32_t height,
     uint32_t image_count)
-    : Swapchain(ImageFormat::kUnknown), device_(device)
+    : Swapchain(ImageFormat::kUnknown)
+    , device_(device)
+    , requested_width_(width)
+    , requested_height_(height)
+    , requested_image_count_(image_count)
 {
     CreateSurface(window_native_handle);
-    CreateSwapchain(width, height, image_count);
-    AcquireNextImage();
+
+    VkFenceCreateInfo fence_info{};
+    fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    VkResult status = vkCreateFence(device_.GetDevice(), &fence_info, nullptr, &image_acquired_fence_);
+    VK_THROW_IF_FAILED(status, "Failed to create Vulkan swapchain acquire fence");
+
+    CreateSwapchain();
+    if (!AcquireNextImage())
+    {
+        Recreate();
+    }
 }
 
 VulkanSwapchain::~VulkanSwapchain()
 {
-    VkDevice logical_device = device_.GetDevice();
+    DestroySwapchain();
 
     if (image_acquired_fence_ != VK_NULL_HANDLE)
     {
-        vkDestroyFence(logical_device, image_acquired_fence_, nullptr);
-    }
-
-    if (swapchain_ != VK_NULL_HANDLE)
-    {
-        vkDestroySwapchainKHR(logical_device, swapchain_, nullptr);
+        vkDestroyFence(device_.GetDevice(), image_acquired_fence_, nullptr);
     }
 
     if (surface_ != VK_NULL_HANDLE)
@@ -113,10 +122,9 @@ void VulkanSwapchain::CreateSurface(void* window_native_handle)
     VkResult status = vkCreateWin32SurfaceKHR(device_.GetApi().GetInstance(), &surface_create_info, nullptr, &surface_);
     VK_THROW_IF_FAILED(status, "Failed to create Vulkan Win32 surface");
 
-    uint32_t queue_family_count = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(device_.GetPhysicalDevice(), &queue_family_count, nullptr);
-
-    for (uint32_t i = 0; i < queue_family_count; ++i)
+    // Only the queue families the device was created with, and best the one that renders.
+    for (uint32_t i : {device_.GetGraphicsQueueFamilyIndex(), device_.GetComputeQueueFamilyIndex(),
+             device_.GetTransferQueueFamilyIndex()})
     {
         VkBool32 present_supported = VK_FALSE;
         status = vkGetPhysicalDeviceSurfaceSupportKHR(device_.GetPhysicalDevice(), i, surface_, &present_supported);
@@ -133,14 +141,14 @@ void VulkanSwapchain::CreateSurface(void* window_native_handle)
     vkGetDeviceQueue(device_.GetDevice(), present_queue_family_index_, 0, &present_queue_);
 }
 
-void VulkanSwapchain::CreateSwapchain(uint32_t width, uint32_t height, uint32_t requested_image_count)
+void VulkanSwapchain::CreateSwapchain()
 {
     VkSurfaceCapabilitiesKHR surface_capabilities{};
     VkResult status = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device_.GetPhysicalDevice(), surface_,
         &surface_capabilities);
     VK_THROW_IF_FAILED(status, "Failed to get Vulkan surface capabilities");
 
-    uint32_t image_count = requested_image_count;
+    uint32_t image_count = requested_image_count_;
     if (image_count < surface_capabilities.minImageCount)
     {
         image_count = surface_capabilities.minImageCount;
@@ -163,10 +171,19 @@ void VulkanSwapchain::CreateSwapchain(uint32_t width, uint32_t height, uint32_t 
     }
     else
     {
-        extent.width = Clamp(width, surface_capabilities.minImageExtent.width,
+        extent.width = Clamp(requested_width_, surface_capabilities.minImageExtent.width,
             surface_capabilities.maxImageExtent.width);
-        extent.height = Clamp(height, surface_capabilities.minImageExtent.height,
+        extent.height = Clamp(requested_height_, surface_capabilities.minImageExtent.height,
             surface_capabilities.maxImageExtent.height);
+    }
+
+    if (extent.width == 0 || extent.height == 0)
+    {
+        // A minimized window has no area to present to: render into an image until it is restored.
+        swapchain_images_.push_back(std::make_shared<VulkanImage>(device_, requested_width_, requested_height_,
+            image_format_, 1, 1, ImageFlags::kRenderTarget));
+        current_image_index_ = 0;
+        return;
     }
 
     VkSwapchainCreateInfoKHR create_info{};
@@ -177,8 +194,9 @@ void VulkanSwapchain::CreateSwapchain(uint32_t width, uint32_t height, uint32_t 
     create_info.imageColorSpace = surface_format.colorSpace;
     create_info.imageExtent = extent;
     create_info.imageArrayLayers = 1;
-    create_info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
-        | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+    create_info.imageUsage = (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                                 | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT)
+        & surface_capabilities.supportedUsageFlags;
 
     uint32_t queue_family_indices[] = {
         device_.GetGraphicsQueueFamilyIndex(),
@@ -204,11 +222,6 @@ void VulkanSwapchain::CreateSwapchain(uint32_t width, uint32_t height, uint32_t 
     status = vkCreateSwapchainKHR(device_.GetDevice(), &create_info, nullptr, &swapchain_);
     VK_THROW_IF_FAILED(status, "Failed to create Vulkan swapchain");
 
-    VkFenceCreateInfo fence_info{};
-    fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    status = vkCreateFence(device_.GetDevice(), &fence_info, nullptr, &image_acquired_fence_);
-    VK_THROW_IF_FAILED(status, "Failed to create Vulkan swapchain acquire fence");
-
     uint32_t actual_image_count = 0;
     status = vkGetSwapchainImagesKHR(device_.GetDevice(), swapchain_, &actual_image_count, nullptr);
     VK_THROW_IF_FAILED(status, "Failed to get Vulkan swapchain images");
@@ -217,38 +230,111 @@ void VulkanSwapchain::CreateSwapchain(uint32_t width, uint32_t height, uint32_t 
     status = vkGetSwapchainImagesKHR(device_.GetDevice(), swapchain_, &actual_image_count, images.data());
     VK_THROW_IF_FAILED(status, "Failed to get Vulkan swapchain images");
 
+    ImageFlags flags = ImageFlags::kRenderTarget;
+    if ((create_info.imageUsage & VK_IMAGE_USAGE_STORAGE_BIT) != 0)
+    {
+        flags |= ImageFlags::kStorage;
+    }
     for (VkImage image : images)
     {
         swapchain_images_.push_back(std::make_shared<VulkanImage>(device_, image, extent.width, extent.height,
-            surface_format.format, 1, 1, ImageFlags::kRenderTarget | ImageFlags::kStorage));
+            surface_format.format, 1, 1, flags));
+
+        VkSemaphoreCreateInfo semaphore_info{};
+        semaphore_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        VkSemaphore semaphore = VK_NULL_HANDLE;
+        status = vkCreateSemaphore(device_.GetDevice(), &semaphore_info, nullptr, &semaphore);
+        VK_THROW_IF_FAILED(status, "Failed to create Vulkan swapchain present semaphore");
+        present_semaphores_.push_back(semaphore);
     }
 }
 
-void VulkanSwapchain::AcquireNextImage()
+void VulkanSwapchain::DestroySwapchain()
 {
-    VkResult status = vkResetFences(device_.GetDevice(), 1, &image_acquired_fence_);
-    VK_THROW_IF_FAILED(status, "Failed to reset Vulkan swapchain acquire fence");
+    // The queue's timeline does not cover presents.
+    device_.WaitIdle();
+    vkQueueWaitIdle(present_queue_);
 
-    status = vkAcquireNextImageKHR(device_.GetDevice(), swapchain_, UINT64_MAX, VK_NULL_HANDLE, image_acquired_fence_,
-        &current_image_index_);
-    VK_THROW_IF_FAILED(status, "Failed to acquire next Vulkan swapchain image");
+    swapchain_images_.clear();
+    for (VkSemaphore semaphore : present_semaphores_)
+    {
+        vkDestroySemaphore(device_.GetDevice(), semaphore, nullptr);
+    }
+    present_semaphores_.clear();
+    if (swapchain_ != VK_NULL_HANDLE)
+    {
+        vkDestroySwapchainKHR(device_.GetDevice(), swapchain_, nullptr);
+        swapchain_ = VK_NULL_HANDLE;
+    }
+}
+
+void VulkanSwapchain::Recreate()
+{
+    // The window may change again in between.
+    constexpr int kMaxAttempts = 8;
+    for (int attempt = 0; attempt < kMaxAttempts; ++attempt)
+    {
+        DestroySwapchain();
+        CreateSwapchain();
+        if (swapchain_ == VK_NULL_HANDLE || AcquireNextImage())
+        {
+            return;
+        }
+    }
+    throw std::runtime_error("VulkanSwapchain: the window does not accept a swapchain");
+}
+
+bool VulkanSwapchain::AcquireNextImage()
+{
+    VkResult status = vkAcquireNextImageKHR(device_.GetDevice(), swapchain_, UINT64_MAX, VK_NULL_HANDLE,
+        image_acquired_fence_, &current_image_index_);
+    if (status == VK_ERROR_OUT_OF_DATE_KHR)
+    {
+        return false;
+    }
+    if (status != VK_SUBOPTIMAL_KHR)
+    {
+        VK_THROW_IF_FAILED(status, "Failed to acquire next Vulkan swapchain image");
+    }
 
     status = vkWaitForFences(device_.GetDevice(), 1, &image_acquired_fence_, VK_TRUE, UINT64_MAX);
     VK_THROW_IF_FAILED(status, "Failed to wait for Vulkan swapchain acquire fence");
+    status = vkResetFences(device_.GetDevice(), 1, &image_acquired_fence_);
+    VK_THROW_IF_FAILED(status, "Failed to reset Vulkan swapchain acquire fence");
+    return true;
 }
 
 void VulkanSwapchain::Present()
 {
+    if (swapchain_ == VK_NULL_HANDLE)
+    {
+        Recreate();
+        return;
+    }
+
+    VkSemaphore const semaphore = present_semaphores_[current_image_index_];
+    static_cast<VulkanQueue&>(device_.GetQueue(QueueType::kGraphics)).SignalSemaphore(semaphore);
+
     VkPresentInfoKHR present_info{};
     present_info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+    present_info.waitSemaphoreCount = 1;
+    present_info.pWaitSemaphores = &semaphore;
     present_info.swapchainCount = 1;
     present_info.pSwapchains = &swapchain_;
     present_info.pImageIndices = &current_image_index_;
 
     VkResult status = vkQueuePresentKHR(present_queue_, &present_info);
-    VK_THROW_IF_FAILED(status, "Failed to present Vulkan swapchain image");
+    bool const outdated = status == VK_ERROR_OUT_OF_DATE_KHR || status == VK_SUBOPTIMAL_KHR;
+    if (!outdated)
+    {
+        VK_THROW_IF_FAILED(status, "Failed to present Vulkan swapchain image");
+    }
 
-    AcquireNextImage();
+    // The images of the new swapchain have the size of the window.
+    if (outdated || !AcquireNextImage())
+    {
+        Recreate();
+    }
 }
 
 }  // namespace gpu

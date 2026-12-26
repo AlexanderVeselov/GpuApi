@@ -16,6 +16,9 @@ VulkanAccelerationStructure::VulkanAccelerationStructure(VulkanDevice& device, A
 
 VulkanAccelerationStructure::~VulkanAccelerationStructure()
 {
+    device_.WaitIdle();
+    ReleaseDescriptors();
+
     if (handle_ != VK_NULL_HANDLE)
     {
         auto vk_destroy_acceleration_structure = reinterpret_cast<

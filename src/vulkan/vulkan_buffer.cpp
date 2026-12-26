@@ -1,23 +1,15 @@
 #include "vulkan_buffer.hpp"
 
-#include "vulkan_descriptor_set.hpp"
 #include "vulkan_device.hpp"
 #include "vulkan_exception.hpp"
 
-#include <algorithm>
-
 namespace gpu
 {
-static bool RequiresDeviceAddress(BufferFlags flags)
-{
-    return HasFlag(flags, BufferFlags::kAccelerationStructureBuildInput)
-        || HasFlag(flags, BufferFlags::kAccelerationStructureStorage);
-}
-
 static VkBufferUsageFlags ToVkBufferUsage(BufferFlags flags)
 {
     VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
-        | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+        | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+        | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
 
     if (HasFlag(flags, BufferFlags::kConstant))
     {
@@ -44,11 +36,6 @@ static VkBufferUsageFlags ToVkBufferUsage(BufferFlags flags)
         usage |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     }
 
-    if (RequiresDeviceAddress(flags))
-    {
-        usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-    }
-
     return usage;
 }
 
@@ -58,23 +45,17 @@ VulkanBuffer::VulkanBuffer(VulkanDevice& device, uint64_t size, uint32_t stride,
     THROW_IF(size_ == 0, "VulkanBuffer: size must be greater than zero");
     THROW_IF(stride_ == 0, "VulkanBuffer: stride must be greater than zero");
     THROW_IF((size_ % stride_) != 0, "VulkanBuffer: size must be divisible by stride");
-    THROW_IF(RequiresDeviceAddress(flags) && !device_.SupportsRayQuery(),
-        "Vulkan acceleration-structure buffers require ray query / buffer device address support");
+    THROW_IF((HasFlag(flags, BufferFlags::kAccelerationStructureBuildInput)
+                 || HasFlag(flags, BufferFlags::kAccelerationStructureStorage))
+            && !device_.SupportsRayQuery(),
+        "Vulkan acceleration-structure buffers require ray query support");
     CreateBufferResource();
 }
 
 VulkanBuffer::~VulkanBuffer()
 {
     device_.WaitIdle();
-
-    for (VulkanDescriptorSet* descriptor_set : descriptor_sets_)
-    {
-        if (descriptor_set)
-        {
-            descriptor_set->OnBufferDestroyed(*this);
-        }
-    }
-    descriptor_sets_.clear();
+    ReleaseDescriptors();
     DestroyBufferResource();
 }
 
@@ -92,14 +73,7 @@ void VulkanBuffer::Resize(uint64_t new_size)
     DestroyBufferResource();
     size_ = new_size;
     CreateBufferResource();
-
-    for (VulkanDescriptorSet* descriptor_set : descriptor_sets_)
-    {
-        if (descriptor_set)
-        {
-            descriptor_set->OnBufferResized(*this);
-        }
-    }
+    RefreshDescriptors();
 }
 
 void* VulkanBuffer::Map()
@@ -107,45 +81,23 @@ void* VulkanBuffer::Map()
     THROW_IF(!HasFlag(flags_, BufferFlags::kCpuAccess), "Vulkan buffer is not CPU-accessible");
     THROW_IF(mapped_, "Vulkan buffer is already mapped");
 
-    void* data = nullptr;
-    VkResult status = vkMapMemory(device_.GetDevice(), memory_, 0, GetSize(), 0, &data);
-    VK_THROW_IF_FAILED(status, "Failed to map Vulkan buffer memory");
-
     mapped_ = true;
-    return data;
+    return allocation_.mapped;
 }
 
 void VulkanBuffer::Unmap()
 {
     THROW_IF(!mapped_, "Vulkan buffer is not mapped");
 
-    vkUnmapMemory(device_.GetDevice(), memory_);
     mapped_ = false;
 }
 
 uint64_t VulkanBuffer::GetGpuAddress() const
 {
-    THROW_IF(!HasFlag(flags_, BufferFlags::kAccelerationStructureBuildInput)
-            && !HasFlag(flags_, BufferFlags::kAccelerationStructureStorage),
-        "VulkanBuffer::GetGpuAddress: buffer was not created with acceleration-structure support");
-
     VkBufferDeviceAddressInfo address_info{};
     address_info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
     address_info.buffer = buffer_;
     return vkGetBufferDeviceAddress(device_.GetDevice(), &address_info);
-}
-
-void VulkanBuffer::RegisterDescriptorSet(VulkanDescriptorSet& descriptor_set)
-{
-    if (std::find(descriptor_sets_.begin(), descriptor_sets_.end(), &descriptor_set) == descriptor_sets_.end())
-    {
-        descriptor_sets_.push_back(&descriptor_set);
-    }
-}
-
-void VulkanBuffer::UnregisterDescriptorSet(VulkanDescriptorSet& descriptor_set)
-{
-    descriptor_sets_.erase(std::remove(descriptor_sets_.begin(), descriptor_sets_.end(), &descriptor_set), descriptor_sets_.end());
 }
 
 void VulkanBuffer::CreateBufferResource()
@@ -169,15 +121,9 @@ void VulkanBuffer::CreateBufferResource()
         memory_flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     }
 
-    VkMemoryAllocateFlags allocate_flags = 0;
-    if (RequiresDeviceAddress(flags_))
-    {
-        allocate_flags |= VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
-    }
+    allocation_ = device_.GetMemoryManager().Allocate(memory_requirements, memory_flags, true);
 
-    memory_ = device_.GetMemoryManager().AllocateMemory(memory_requirements, memory_flags, allocate_flags);
-
-    status = vkBindBufferMemory(logical_device, buffer_, memory_, 0);
+    status = vkBindBufferMemory(logical_device, buffer_, allocation_.memory, allocation_.offset);
     VK_THROW_IF_FAILED(status, "Failed to bind Vulkan buffer memory");
 }
 
@@ -191,11 +137,7 @@ void VulkanBuffer::DestroyBufferResource()
         buffer_ = VK_NULL_HANDLE;
     }
 
-    if (memory_ != VK_NULL_HANDLE)
-    {
-        vkFreeMemory(logical_device, memory_, nullptr);
-        memory_ = VK_NULL_HANDLE;
-    }
+    device_.GetMemoryManager().Free(allocation_);
 }
 
 }  // namespace gpu

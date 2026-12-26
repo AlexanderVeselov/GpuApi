@@ -95,6 +95,7 @@ void VulkanImGuiRenderer::Render(CommandBuffer& command_buffer)
 
     ImGui::Render();
     command_buffer.SetRenderTarget(swapchain_.GetCurrentImage(), nullptr);
+    vulkan_command_buffer->BeginRendering(false);
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), vulkan_command_buffer->GetCommandBuffer());
 }
 

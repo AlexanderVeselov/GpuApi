@@ -54,7 +54,8 @@ VkFormat ToVkFormat(ImageFormat format)
     case ImageFormat::kD32_Float:
         return VK_FORMAT_D32_SFLOAT;
     case ImageFormat::kR32_Typeless:
-        return VK_FORMAT_R32_SFLOAT;
+        // Depth that shaders read as floats.
+        return VK_FORMAT_D32_SFLOAT;
     case ImageFormat::kR16_Float:
         return VK_FORMAT_R16_SFLOAT;
     case ImageFormat::kBC1_UNorm:
@@ -88,6 +89,69 @@ ImageFormat FromVkFormat(VkFormat format)
         return ImageFormat::kBGRA8_SRGB;
     default:
         return ImageFormat::kUnknown;
+    }
+}
+
+bool IsDepthImage(Image const& image)
+{
+    return HasFlag(image.GetFlags(), ImageFlags::kDepthStencil) || image.GetFormat() == ImageFormat::kD32_Float
+        || image.GetFormat() == ImageFormat::kR32_Typeless;
+}
+
+VkImageLayout ToVkImageLayout(ImageLayout layout, bool is_depth)
+{
+    switch (layout)
+    {
+    case ImageLayout::kUndefined:
+        return VK_IMAGE_LAYOUT_UNDEFINED;
+    case ImageLayout::kPresent:
+        return VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    case ImageLayout::kCopySrc:
+        return VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    case ImageLayout::kCopyDst:
+        return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    case ImageLayout::kRenderTarget:
+        return is_depth ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    case ImageLayout::kShaderRead:
+        return is_depth ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    case ImageLayout::kShaderReadWrite:
+        return VK_IMAGE_LAYOUT_GENERAL;
+    default:
+        return VK_IMAGE_LAYOUT_UNDEFINED;
+    }
+}
+
+FormatBlock GetFormatBlock(ImageFormat format)
+{
+    switch (format)
+    {
+    case ImageFormat::kRGBA32_Float:
+    case ImageFormat::kRGBA32_UInt:
+    case ImageFormat::kRGBA32_SInt:
+        return {1, 16};
+    case ImageFormat::kRGB32_Float:
+    case ImageFormat::kRGB32_UInt:
+    case ImageFormat::kRGB32_SInt:
+        return {1, 12};
+    case ImageFormat::kRGBA16_Float:
+    case ImageFormat::kRG32_Float:
+    case ImageFormat::kRG32_UInt:
+    case ImageFormat::kRG32_SInt:
+        return {1, 8};
+    case ImageFormat::kR16_Float:
+        return {1, 2};
+    case ImageFormat::kBC1_UNorm:
+    case ImageFormat::kBC1_SRGB:
+        return {4, 8};
+    case ImageFormat::kBC2_UNorm:
+    case ImageFormat::kBC2_SRGB:
+    case ImageFormat::kBC3_UNorm:
+    case ImageFormat::kBC3_SRGB:
+        return {4, 16};
+    case ImageFormat::kUnknown:
+        throw std::runtime_error("GetFormatBlock: unknown image format");
+    default:
+        return {1, 4};
     }
 }
 
@@ -152,9 +216,9 @@ VulkanImage::VulkanImage(VulkanDevice& device, uint32_t width, uint32_t height, 
     VkMemoryRequirements memory_requirements{};
     vkGetImageMemoryRequirements(logical_device, image_, &memory_requirements);
 
-    memory_ = device_.GetMemoryManager().AllocateMemory(memory_requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    allocation_ = device_.GetMemoryManager().Allocate(memory_requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
 
-    status = vkBindImageMemory(logical_device, image_, memory_, 0);
+    status = vkBindImageMemory(logical_device, image_, allocation_.memory, allocation_.offset);
     VK_THROW_IF_FAILED(status, "Failed to bind Vulkan image memory");
 }
 
@@ -169,26 +233,42 @@ VulkanImage::VulkanImage(VulkanDevice& device, VkImage image, uint32_t width, ui
 
 VulkanImage::~VulkanImage()
 {
+    device_.WaitIdle();
+    ReleaseDescriptors();
+
     VkDevice logical_device = device_.GetDevice();
-
-    for (auto const& image_view : image_views_)
+    for (auto const* image_views : {&image_views_, &array_views_})
     {
-        vkDestroyImageView(logical_device, image_view.second, nullptr);
-    }
-    image_views_.clear();
-
-    if (memory_ != VK_NULL_HANDLE)
-    {
-        vkFreeMemory(logical_device, memory_, nullptr);
+        for (auto const& image_view : *image_views)
+        {
+            vkDestroyImageView(logical_device, image_view.second, nullptr);
+        }
     }
 
     if (owns_image_ && image_ != VK_NULL_HANDLE)
     {
         vkDestroyImage(logical_device, image_, nullptr);
+        device_.GetMemoryManager().Free(allocation_);
     }
 }
 
 VkImageView VulkanImage::GetView(ImageView const& view)
+{
+    return GetView(view, HasFlag(GetFlags(), ImageFlags::kCubemap) ? VK_IMAGE_VIEW_TYPE_CUBE : GetArrayViewType(),
+        image_views_);
+}
+
+VkImageView VulkanImage::GetArrayView(ImageView const& view)
+{
+    return GetView(view, GetArrayViewType(), array_views_);
+}
+
+VkImageViewType VulkanImage::GetArrayViewType() const
+{
+    return GetArraySize() > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+}
+
+VkImageView VulkanImage::GetView(ImageView const& view, VkImageViewType type, ViewMap& views)
 {
     if (view.mip >= GetMipCount())
     {
@@ -203,18 +283,18 @@ VkImageView VulkanImage::GetView(ImageView const& view)
         throw std::runtime_error("VulkanImage::GetView: mip range exceeds image mip count");
     }
 
-    auto it = image_views_.find(view);
-    if (it != image_views_.end())
+    auto it = views.find(view);
+    if (it != views.end())
     {
         return it->second;
     }
 
-    VkImageView image_view = CreateImageView(view);
-    image_views_.emplace(view, image_view);
+    VkImageView image_view = CreateImageView(view, type);
+    views.emplace(view, image_view);
     return image_view;
 }
 
-VkImageView VulkanImage::CreateImageView(ImageView const& view)
+VkImageView VulkanImage::CreateImageView(ImageView const& view, VkImageViewType type)
 {
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     if (HasFlag(GetFlags(), ImageFlags::kDepthStencil))
@@ -225,14 +305,22 @@ VkImageView VulkanImage::CreateImageView(ImageView const& view)
     VkImageViewCreateInfo create_info{};
     create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     create_info.image = image_;
-    create_info.viewType = HasFlag(GetFlags(), ImageFlags::kCubemap) ? VK_IMAGE_VIEW_TYPE_CUBE
-        : GetArraySize() > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+    create_info.viewType = type;
     create_info.format = view.srgb ? ToVkFormat(GetSrgbFormat(GetFormat())) : native_format_;
     create_info.subresourceRange.aspectMask = aspect;
     create_info.subresourceRange.baseMipLevel = view.mip;
     create_info.subresourceRange.levelCount = view.mip_count;
     create_info.subresourceRange.baseArrayLayer = 0;
     create_info.subresourceRange.layerCount = GetArraySize();
+
+    // sRGB formats have no storage support, so an sRGB view must not inherit that usage.
+    VkImageViewUsageCreateInfo usage_info{};
+    usage_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO;
+    usage_info.usage = ToVkImageUsage(GetFlags()) & ~VK_IMAGE_USAGE_STORAGE_BIT;
+    if (view.srgb)
+    {
+        create_info.pNext = &usage_info;
+    }
 
     VkImageView image_view = VK_NULL_HANDLE;
     VkResult status = vkCreateImageView(device_.GetDevice(), &create_info, nullptr, &image_view);

@@ -67,14 +67,17 @@ VulkanSampler::VulkanSampler(VulkanDevice& device, SamplerDesc const& desc) : Sa
 {
     VkSamplerCreateInfo create_info = {};
     create_info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-    create_info.magFilter = ToVkFilter(desc.mag_filter);
-    create_info.minFilter = ToVkFilter(desc.min_filter);
-    create_info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    // As the Direct3D filters: anisotropic filtering is linear, and the mips are filtered like magnified texels.
+    bool const anisotropic = desc.max_anisotropy > 1;
+    create_info.magFilter = anisotropic ? VK_FILTER_LINEAR : ToVkFilter(desc.mag_filter);
+    create_info.minFilter = anisotropic ? VK_FILTER_LINEAR : ToVkFilter(desc.min_filter);
+    create_info.mipmapMode = create_info.magFilter == VK_FILTER_NEAREST ? VK_SAMPLER_MIPMAP_MODE_NEAREST
+                                                                        : VK_SAMPLER_MIPMAP_MODE_LINEAR;
     create_info.addressModeU = ToVkAddressMode(desc.address_u);
     create_info.addressModeV = ToVkAddressMode(desc.address_v);
     create_info.addressModeW = ToVkAddressMode(desc.address_w);
     create_info.mipLodBias = desc.mip_lod_bias;
-    float const requested_anisotropy = static_cast<float>((std::max)(1u, desc.max_anisotropy));
+    float const requested_anisotropy = static_cast<float>((std::max)(1u, (std::min)(desc.max_anisotropy, 16u)));
     create_info.anisotropyEnable = device_.SupportsSamplerAnisotropy() && requested_anisotropy > 1.0f ? VK_TRUE : VK_FALSE;
     create_info.maxAnisotropy = create_info.anisotropyEnable
         ? (std::min)(requested_anisotropy, device_.GetMaxSamplerAnisotropy())

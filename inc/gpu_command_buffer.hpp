@@ -16,7 +16,7 @@ public:
     /// Binds a vertex buffer. The stride must match the vertex format expected by the pipeline.
     virtual void SetVertexBuffer(BufferPtr buffer, size_t vertex_stride) = 0;
 
-    /// Binds an index buffer.
+    /// Binds an index buffer. A stride of 2 bytes means 16-bit indices.
     virtual void SetIndexBuffer(BufferPtr buffer) = 0;
 
     /// Dispatches work using the currently bound compute pipeline and descriptor set.
@@ -36,7 +36,8 @@ public:
     /// Binds compute pipeline state for subsequent dispatch calls.
     virtual void BindPipeline(ComputePipelinePtr const& pipeline) = 0;
 
-    /// Binds resource descriptors for subsequent draw or dispatch calls.
+    /// Binds resource descriptors for subsequent draw or dispatch calls. The set may come from another
+    /// pipeline with the same layout.
     virtual void BindDescriptorSet(DescriptorSetPtr const& descriptor_set) = 0;
 
     /// Writes root constants / push constants to the currently bound pipeline layout.
@@ -57,10 +58,10 @@ public:
     /// Sets the raster scissor rectangle.
     virtual void SetScissor(const Rect& rect) = 0;
 
-    /// Clears an image with a constant RGBA value.
+    /// Clears an image in the render target layout with a constant RGBA value.
     virtual void ClearImage(ImagePtr image, float r, float g, float b, float a) = 0;
 
-    /// Clears a depth image.
+    /// Clears a depth image in the render target layout.
     virtual void ClearDepthImage(ImagePtr image, float depth) = 0;
 
     /// Inserts an image layout transition barrier.
@@ -87,7 +88,7 @@ public:
     /// Copies a byte range between buffers.
     virtual void CopyBuffer(BufferPtr src, uint64_t src_offset, BufferPtr dst, uint64_t dst_offset, uint64_t size) = 0;
 
-    /// Copies a linear buffer into an image.
+    /// Copies a linear buffer into an image. Each row, or row of compressed blocks, starts at a multiple of 256 bytes.
     virtual void CopyBufferToImage(ImagePtr dst, BufferPtr src) = 0;
 
     /// Uploads tightly packed CPU image data into one mip level of one array layer of an image.

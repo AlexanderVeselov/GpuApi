@@ -3,10 +3,12 @@
 #include "gpu_device.hpp"
 
 #include "vulkan_memory_manager.hpp"
+#include "vulkan_upload_pool.hpp"
 
 #include <vulkan/vulkan.h>
 
 #include <memory>
+#include <vector>
 
 namespace gpu
 {
@@ -40,7 +42,9 @@ public:
     VulkanApi& GetApi() const { return api_; }
     VkPhysicalDevice GetPhysicalDevice() const { return physical_device_; }
     VkDevice GetDevice() const { return device_; }
-    VulkanMemoryManager& GetMemoryManager() { return memory_manager_; }
+    VulkanMemoryManager& GetMemoryManager() const { return *memory_manager_; }
+    VulkanUploadPool& GetUploadPool() const { return *upload_pool_; }
+    bool SupportsPartiallyBoundDescriptors() const { return partially_bound_supported_; }
     bool SupportsSamplerAnisotropy() const { return sampler_anisotropy_supported_; }
     float GetMaxSamplerAnisotropy() const { return max_sampler_anisotropy_; }
 
@@ -50,7 +54,7 @@ public:
 
 private:
     void FindQueueFamilyIndices();
-    bool CheckRayQuerySupport() const;
+    bool HasExtensions(std::vector<char const*> const& names) const;
     void CreateLogicalDevice();
     AccelerationStructurePtr CreateAccelerationStructure(AccelerationStructureType type, uint64_t size,
         uint64_t build_scratch_size);
@@ -60,7 +64,8 @@ private:
     VulkanApi& api_;
     VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
-    VulkanMemoryManager memory_manager_;
+    std::unique_ptr<VulkanMemoryManager> memory_manager_;
+    std::unique_ptr<VulkanUploadPool> upload_pool_;
 
     uint32_t graphics_queue_family_index_ = UINT32_MAX;
     uint32_t compute_queue_family_index_ = UINT32_MAX;
@@ -70,6 +75,7 @@ private:
     std::unique_ptr<Queue> compute_queue_;
     std::unique_ptr<Queue> transfer_queue_;
     bool ray_query_supported_ = false;
+    bool partially_bound_supported_ = false;
     bool sampler_anisotropy_supported_ = false;
     float max_sampler_anisotropy_ = 1.0f;
 };

@@ -332,6 +332,18 @@ void VulkanPipelineLayout::CreateDescriptorSetLayouts()
         create_info.bindingCount = static_cast<uint32_t>(set_bindings.size());
         create_info.pBindings = set_bindings.empty() ? nullptr : set_bindings.data();
 
+        // As in Direct3D 12, only the descriptors a shader reads need to be bound.
+        std::vector<VkDescriptorBindingFlags> const binding_flags(set_bindings.size(),
+            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT);
+        VkDescriptorSetLayoutBindingFlagsCreateInfo flags_info = {};
+        flags_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO;
+        flags_info.bindingCount = static_cast<uint32_t>(binding_flags.size());
+        flags_info.pBindingFlags = binding_flags.data();
+        if (device_.SupportsPartiallyBoundDescriptors() && !binding_flags.empty())
+        {
+            create_info.pNext = &flags_info;
+        }
+
         VkResult status = vkCreateDescriptorSetLayout(device_.GetDevice(), &create_info, nullptr,
             &descriptor_set_layouts_[set]);
         VK_THROW_IF_FAILED(status, "Failed to create Vulkan descriptor set layout");

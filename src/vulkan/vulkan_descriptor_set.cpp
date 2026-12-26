@@ -7,9 +7,9 @@
 #include "vulkan_image.hpp"
 #include "vulkan_sampler.hpp"
 
-#include <algorithm>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace gpu
 {
@@ -20,22 +20,99 @@ std::string BindingName(uint32_t binding, uint32_t space)
     return "(binding = " + std::to_string(binding) + ", space = " + std::to_string(space) + ")";
 }
 
-VkImageLayout GetDescriptorImageLayout(VulkanBinding const& binding)
+char const* ResourceTypeName(ShaderResourceType type)
 {
-    if (binding.vk_descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+    switch (type)
     {
-        return VK_IMAGE_LAYOUT_GENERAL;
+    case ShaderResourceType::kBuffer:
+        return "a buffer";
+    case ShaderResourceType::kImage:
+        return "an image";
+    case ShaderResourceType::kSampler:
+        return "a sampler";
+    case ShaderResourceType::kAccelerationStructure:
+        return "an acceleration-structure";
     }
 
-    return VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    return "a known";
 }
 }  // namespace
+
+void VulkanDescriptorResource::ReleaseDescriptors()
+{
+    std::vector<VulkanDescriptorSet*> const descriptor_sets = std::move(descriptor_sets_);
+    descriptor_sets_.clear();
+    for (VulkanDescriptorSet* descriptor_set : descriptor_sets)
+    {
+        descriptor_set->OnResourceDestroyed(*this);
+    }
+}
+
+void VulkanDescriptorResource::RefreshDescriptors()
+{
+    for (VulkanDescriptorSet* descriptor_set : descriptor_sets_)
+    {
+        descriptor_set->OnResourceChanged(*this);
+    }
+}
+
+VulkanDescriptorSetInstance::VulkanDescriptorSetInstance(VulkanDevice& device, VulkanPipelineLayout const& layout)
+    : device_(device)
+{
+    std::vector<VkDescriptorPoolSize> pool_sizes;
+    for (VulkanBinding const& binding : layout.GetBindings())
+    {
+        if (binding.descriptor_type == ShaderDescriptorType::kDescriptorTable)
+        {
+            pool_sizes.push_back({binding.vk_descriptor_type, binding.descriptor_count});
+        }
+    }
+    if (pool_sizes.empty())
+    {
+        return;
+    }
+
+    std::vector<VkDescriptorSetLayout> const& set_layouts = layout.GetDescriptorSetLayouts();
+    VkDescriptorPoolCreateInfo pool_info = {};
+    pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    pool_info.maxSets = static_cast<uint32_t>(set_layouts.size());
+    pool_info.poolSizeCount = static_cast<uint32_t>(pool_sizes.size());
+    pool_info.pPoolSizes = pool_sizes.data();
+    VkResult status = vkCreateDescriptorPool(device_.GetDevice(), &pool_info, nullptr, &descriptor_pool_);
+    VK_THROW_IF_FAILED(status, "Failed to create Vulkan descriptor pool");
+
+    descriptor_sets_.resize(set_layouts.size(), VK_NULL_HANDLE);
+    VkDescriptorSetAllocateInfo allocate_info = {};
+    allocate_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    allocate_info.descriptorPool = descriptor_pool_;
+    allocate_info.descriptorSetCount = static_cast<uint32_t>(set_layouts.size());
+    allocate_info.pSetLayouts = set_layouts.data();
+    status = vkAllocateDescriptorSets(device_.GetDevice(), &allocate_info, descriptor_sets_.data());
+    if (status != VK_SUCCESS)
+    {
+        vkDestroyDescriptorPool(device_.GetDevice(), descriptor_pool_, nullptr);
+    }
+    VK_THROW_IF_FAILED(status, "Failed to allocate Vulkan descriptor sets");
+}
+
+VulkanDescriptorSetInstance::~VulkanDescriptorSetInstance()
+{
+    if (descriptor_pool_ != VK_NULL_HANDLE)
+    {
+        vkDestroyDescriptorPool(device_.GetDevice(), descriptor_pool_, nullptr);
+    }
+}
 
 VulkanDescriptorSet::VulkanDescriptorSet(VulkanDevice& device, VulkanPipelineLayout const& layout)
     : device_(device), layout_(layout)
 {
-    CreateDescriptorPool();
-    AllocateDescriptorSets();
+    for (VulkanBinding const& binding : layout.GetBindings())
+    {
+        if (binding.descriptor_type == ShaderDescriptorType::kDescriptorTable)
+        {
+            slots_.push_back({binding});
+        }
+    }
 }
 
 VulkanDescriptorSet::~VulkanDescriptorSet()
@@ -48,89 +125,14 @@ void VulkanDescriptorSet::BindBuffer(Buffer& buffer, uint32_t binding, uint32_t 
     auto* vulkan_buffer = dynamic_cast<VulkanBuffer*>(&buffer);
     THROW_IF(!vulkan_buffer, "Buffer does not belong to the Vulkan backend");
 
-    VulkanBinding const* found = FindBinding(binding, space);
-    if (!found)
-        return;
-    VulkanBinding const& vulkan_binding = *found;
-    if (vulkan_binding.resource_type != ShaderResourceType::kBuffer)
+    if (Slot* slot = FindSlot(binding, space, ShaderResourceType::kBuffer, "BindBuffer"))
     {
-        throw std::runtime_error("VulkanDescriptorSet::BindBuffer: pipeline binding " + BindingName(binding, space)
-            + " is not a buffer binding");
+        Element element;
+        element.resource = vulkan_buffer;
+        element.buffer = vulkan_buffer;
+        element.bound = true;
+        Bind(*slot, {element});
     }
-
-    VkDescriptorBufferInfo buffer_info = {};
-    buffer_info.buffer = vulkan_buffer->GetBuffer();
-    buffer_info.offset = 0;
-    buffer_info.range = vulkan_buffer->GetSize();
-
-    VkWriteDescriptorSet write = {};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = descriptor_sets_[vulkan_binding.set];
-    write.dstBinding = vulkan_binding.binding;
-    write.dstArrayElement = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = vulkan_binding.vk_descriptor_type;
-    write.pBufferInfo = &buffer_info;
-
-    vkUpdateDescriptorSets(device_.GetDevice(), 1, &write, 0, nullptr);
-
-    bool replaced = false;
-    for (BufferBinding& buffer_binding : buffer_bindings_)
-    {
-        if (buffer_binding.binding == binding && buffer_binding.space == space)
-        {
-            if (buffer_binding.buffer && buffer_binding.buffer != vulkan_buffer)
-            {
-                VulkanBuffer* old_buffer = buffer_binding.buffer;
-                bool still_bound = false;
-                for (BufferBinding const& other : buffer_bindings_)
-                {
-                    if (other.binding == binding && other.space == space)
-                    {
-                        continue;
-                    }
-                    if (other.buffer == old_buffer)
-                    {
-                        still_bound = true;
-                        break;
-                    }
-                }
-                if (!still_bound)
-                {
-                    old_buffer->UnregisterDescriptorSet(*this);
-                }
-            }
-            buffer_binding.buffer = vulkan_buffer;
-            replaced = true;
-            break;
-        }
-    }
-    if (!replaced)
-    {
-        buffer_bindings_.push_back({vulkan_buffer, binding, space});
-    }
-    vulkan_buffer->RegisterDescriptorSet(*this);
-}
-
-void VulkanDescriptorSet::OnBufferResized(VulkanBuffer& buffer)
-{
-    for (BufferBinding const& buffer_binding : buffer_bindings_)
-    {
-        if (buffer_binding.buffer == &buffer)
-        {
-            BindBuffer(buffer, buffer_binding.binding, buffer_binding.space);
-        }
-    }
-}
-
-void VulkanDescriptorSet::OnBufferDestroyed(VulkanBuffer& buffer)
-{
-    buffer_bindings_.erase(std::remove_if(buffer_bindings_.begin(), buffer_bindings_.end(),
-                              [&buffer](BufferBinding const& binding)
-                              {
-                                  return binding.buffer == &buffer;
-                              }),
-        buffer_bindings_.end());
 }
 
 void VulkanDescriptorSet::BindImage(Image& image, uint32_t binding, uint32_t space)
@@ -140,87 +142,31 @@ void VulkanDescriptorSet::BindImage(Image& image, uint32_t binding, uint32_t spa
 
 void VulkanDescriptorSet::BindImage(Image& image, ImageView const& view, uint32_t binding, uint32_t space)
 {
-    auto* vulkan_image = dynamic_cast<VulkanImage*>(&image);
-    THROW_IF(!vulkan_image, "Image does not belong to the Vulkan backend");
-
-    VulkanBinding const* found = FindBinding(binding, space);
-    if (!found)
-        return;
-    VulkanBinding const& vulkan_binding = *found;
-    if (vulkan_binding.resource_type != ShaderResourceType::kImage)
+    if (Slot* slot = FindSlot(binding, space, ShaderResourceType::kImage, "BindImage"))
     {
-        throw std::runtime_error("VulkanDescriptorSet::BindImage: pipeline binding " + BindingName(binding, space)
-            + " is not an image binding");
+        Bind(*slot, {MakeImageElement(image, view, slot->binding)});
     }
-
-    VkDescriptorImageInfo image_info = {};
-    image_info.imageView = vulkan_image->GetView(view);
-    image_info.imageLayout = GetDescriptorImageLayout(vulkan_binding);
-
-    VkWriteDescriptorSet write = {};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = descriptor_sets_[vulkan_binding.set];
-    write.dstBinding = vulkan_binding.binding;
-    write.dstArrayElement = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = vulkan_binding.vk_descriptor_type;
-    write.pImageInfo = &image_info;
-
-    vkUpdateDescriptorSets(device_.GetDevice(), 1, &write, 0, nullptr);
 }
 
 void VulkanDescriptorSet::BindImageArray(std::vector<ImageDescriptor> const& images, uint32_t binding, uint32_t space)
 {
-    VulkanBinding const* found = FindBinding(binding, space);
-    if (!found)
+    Slot* const slot = FindSlot(binding, space, ShaderResourceType::kImage, "BindImageArray");
+    if (!slot)
+    {
         return;
-    VulkanBinding const& vulkan_binding = *found;
-    if (vulkan_binding.resource_type != ShaderResourceType::kImage)
-    {
-        throw std::runtime_error("VulkanDescriptorSet::BindImageArray: pipeline binding " + BindingName(binding, space)
-            + " is not an image binding");
     }
 
-    if (images.empty())
-    {
-        throw std::runtime_error("VulkanDescriptorSet::BindImageArray: image descriptor array is empty");
-    }
-
-    if (images.size() != vulkan_binding.descriptor_count)
-    {
-        throw std::runtime_error(
-            "VulkanDescriptorSet::BindImageArray: descriptor count does not match pipeline "
-            "layout binding count");
-    }
-
-    std::vector<VkDescriptorImageInfo> image_infos;
-    image_infos.reserve(images.size());
+    std::vector<Element> elements;
+    elements.reserve(images.size());
     for (ImageDescriptor const& image_descriptor : images)
     {
         if (!image_descriptor.image)
         {
             throw std::runtime_error("VulkanDescriptorSet::BindImageArray: image descriptor is null");
         }
-
-        auto* vulkan_image = dynamic_cast<VulkanImage*>(image_descriptor.image);
-        THROW_IF(!vulkan_image, "Image does not belong to the Vulkan backend");
-
-        VkDescriptorImageInfo image_info = {};
-        image_info.imageView = vulkan_image->GetView(image_descriptor.view);
-        image_info.imageLayout = GetDescriptorImageLayout(vulkan_binding);
-        image_infos.push_back(image_info);
+        elements.push_back(MakeImageElement(*image_descriptor.image, image_descriptor.view, slot->binding));
     }
-
-    VkWriteDescriptorSet write = {};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = descriptor_sets_[vulkan_binding.set];
-    write.dstBinding = vulkan_binding.binding;
-    write.dstArrayElement = 0;
-    write.descriptorCount = static_cast<uint32_t>(image_infos.size());
-    write.descriptorType = vulkan_binding.vk_descriptor_type;
-    write.pImageInfo = image_infos.data();
-
-    vkUpdateDescriptorSets(device_.GetDevice(), 1, &write, 0, nullptr);
+    Bind(*slot, std::move(elements));
 }
 
 void VulkanDescriptorSet::BindSampler(Sampler& sampler, uint32_t binding, uint32_t space)
@@ -228,29 +174,13 @@ void VulkanDescriptorSet::BindSampler(Sampler& sampler, uint32_t binding, uint32
     auto* vulkan_sampler = dynamic_cast<VulkanSampler*>(&sampler);
     THROW_IF(!vulkan_sampler, "Sampler does not belong to the Vulkan backend");
 
-    VulkanBinding const* found = FindBinding(binding, space);
-    if (!found)
-        return;
-    VulkanBinding const& vulkan_binding = *found;
-    if (vulkan_binding.resource_type != ShaderResourceType::kSampler)
+    if (Slot* slot = FindSlot(binding, space, ShaderResourceType::kSampler, "BindSampler"))
     {
-        throw std::runtime_error("VulkanDescriptorSet::BindSampler: pipeline binding " + BindingName(binding, space)
-            + " is not a sampler binding");
+        Element element;
+        element.image.sampler = vulkan_sampler->GetSampler();
+        element.bound = true;
+        Bind(*slot, {element});
     }
-
-    VkDescriptorImageInfo sampler_info = {};
-    sampler_info.sampler = vulkan_sampler->GetSampler();
-
-    VkWriteDescriptorSet write = {};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = descriptor_sets_[vulkan_binding.set];
-    write.dstBinding = vulkan_binding.binding;
-    write.dstArrayElement = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = vulkan_binding.vk_descriptor_type;
-    write.pImageInfo = &sampler_info;
-
-    vkUpdateDescriptorSets(device_.GetDevice(), 1, &write, 0, nullptr);
 }
 
 void VulkanDescriptorSet::BindAccelerationStructure(AccelerationStructure& acceleration_structure, uint32_t binding,
@@ -259,84 +189,120 @@ void VulkanDescriptorSet::BindAccelerationStructure(AccelerationStructure& accel
     auto* vulkan_acceleration_structure = dynamic_cast<VulkanAccelerationStructure*>(&acceleration_structure);
     THROW_IF(!vulkan_acceleration_structure, "Acceleration structure does not belong to the Vulkan backend");
 
-    VulkanBinding const* found = FindBinding(binding, space);
-    if (!found)
-        return;
-    VulkanBinding const& vulkan_binding = *found;
-    if (vulkan_binding.resource_type != ShaderResourceType::kAccelerationStructure)
+    if (Slot* slot = FindSlot(binding, space, ShaderResourceType::kAccelerationStructure, "BindAccelerationStructure"))
     {
-        throw std::runtime_error("VulkanDescriptorSet::BindAccelerationStructure: pipeline binding "
-            + BindingName(binding, space) + " is not an acceleration-structure binding");
+        Element element;
+        element.resource = vulkan_acceleration_structure;
+        element.acceleration_structure = vulkan_acceleration_structure->GetHandle();
+        element.bound = true;
+        Bind(*slot, {element});
     }
-
-    VkAccelerationStructureKHR handle = vulkan_acceleration_structure->GetHandle();
-    VkWriteDescriptorSetAccelerationStructureKHR acceleration_structure_info{};
-    acceleration_structure_info.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
-    acceleration_structure_info.accelerationStructureCount = 1;
-    acceleration_structure_info.pAccelerationStructures = &handle;
-
-    VkWriteDescriptorSet write = {};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.pNext = &acceleration_structure_info;
-    write.dstSet = descriptor_sets_[vulkan_binding.set];
-    write.dstBinding = vulkan_binding.binding;
-    write.dstArrayElement = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = vulkan_binding.vk_descriptor_type;
-
-    vkUpdateDescriptorSets(device_.GetDevice(), 1, &write, 0, nullptr);
 }
 
 void VulkanDescriptorSet::Clear()
 {
-    UnregisterBuffers();
-    descriptor_sets_.clear();
-
-    if (descriptor_pool_ != VK_NULL_HANDLE)
+    for (auto const& [resource, count] : resource_uses_)
     {
-        vkDestroyDescriptorPool(device_.GetDevice(), descriptor_pool_, nullptr);
-        descriptor_pool_ = VK_NULL_HANDLE;
+        resource->UnregisterDescriptorSet(*this);
+    }
+    resource_uses_.clear();
+    for (Slot& slot : slots_)
+    {
+        slot.elements.clear();
     }
 }
 
-void VulkanDescriptorSet::UnregisterBuffers()
+void VulkanDescriptorSet::OnResourceDestroyed(VulkanDescriptorResource& resource)
 {
-    for (size_t binding_index = 0; binding_index < buffer_bindings_.size(); ++binding_index)
+    resource_uses_.erase(&resource);
+    for (Slot& slot : slots_)
     {
-        BufferBinding const& buffer_binding = buffer_bindings_[binding_index];
-        if (buffer_binding.buffer)
+        for (Element& element : slot.elements)
         {
-            bool still_bound = false;
-            for (size_t other_index = 0; other_index < buffer_bindings_.size(); ++other_index)
+            if (element.resource == &resource)
             {
-                if (other_index == binding_index)
-                {
-                    continue;
-                }
-                if (buffer_bindings_[other_index].buffer == buffer_binding.buffer)
-                {
-                    still_bound = true;
-                    break;
-                }
-            }
-            if (!still_bound)
-            {
-                buffer_binding.buffer->UnregisterDescriptorSet(*this);
+                element = {};
             }
         }
     }
-    buffer_bindings_.clear();
 }
 
-VulkanBinding const* VulkanDescriptorSet::FindBinding(uint32_t binding, uint32_t space) const
+void VulkanDescriptorSet::OnResourceChanged(VulkanDescriptorResource& resource)
 {
-    for (VulkanBinding const& vulkan_binding : layout_.GetBindings())
+    for (Slot& slot : slots_)
     {
-        if (vulkan_binding.binding == binding && vulkan_binding.set == space
-            && vulkan_binding.descriptor_type == ShaderDescriptorType::kDescriptorTable)
+        for (Element const& element : slot.elements)
         {
-            return &vulkan_binding;
+            if (element.resource == &resource)
+            {
+                ++slot.version;
+                break;
+            }
         }
+    }
+}
+
+VulkanDescriptorSetInstancePtr VulkanDescriptorSet::GetInstance()
+{
+    auto is_current = [this](VulkanDescriptorSetInstance const& instance)
+    {
+        for (size_t i = 0; i < slots_.size(); ++i)
+        {
+            if (instance.versions_[i] != slots_[i].version)
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    if (current_instance_ < instances_.size() && is_current(*instances_[current_instance_]))
+    {
+        return instances_[current_instance_];
+    }
+
+    // Only this object refers to an instance that no command buffer uses.
+    size_t index = 0;
+    while (index < instances_.size() && instances_[index].use_count() != 1)
+    {
+        ++index;
+    }
+    if (index == instances_.size())
+    {
+        auto instance = std::make_shared<VulkanDescriptorSetInstance>(device_, layout_);
+        instance->versions_.resize(slots_.size(), 0);
+        instances_.push_back(std::move(instance));
+    }
+
+    VulkanDescriptorSetInstance& instance = *instances_[index];
+    for (size_t i = 0; i < slots_.size(); ++i)
+    {
+        if (instance.versions_[i] != slots_[i].version)
+        {
+            Write(instance, slots_[i]);
+            instance.versions_[i] = slots_[i].version;
+        }
+    }
+    current_instance_ = index;
+    return instances_[index];
+}
+
+VulkanDescriptorSet::Slot* VulkanDescriptorSet::FindSlot(uint32_t binding, uint32_t space,
+    ShaderResourceType resource_type, char const* caller)
+{
+    for (Slot& slot : slots_)
+    {
+        if (slot.binding.binding != binding || slot.binding.set != space)
+        {
+            continue;
+        }
+
+        if (slot.binding.resource_type != resource_type)
+        {
+            throw std::runtime_error(std::string("VulkanDescriptorSet::") + caller + ": pipeline binding "
+                + BindingName(binding, space) + " is not " + ResourceTypeName(resource_type) + " binding");
+        }
+        return &slot;
     }
 
     if (skip_missing_bindings_)
@@ -345,71 +311,109 @@ VulkanBinding const* VulkanDescriptorSet::FindBinding(uint32_t binding, uint32_t
         + " was not found");
 }
 
-void VulkanDescriptorSet::CreateDescriptorPool()
+void VulkanDescriptorSet::Bind(Slot& slot, std::vector<Element> elements)
 {
-    std::vector<VkDescriptorPoolSize> pool_sizes;
-
-    for (VulkanBinding const& binding : layout_.GetBindings())
+    if (elements.size() != slot.binding.descriptor_count)
     {
-        if (binding.descriptor_type != ShaderDescriptorType::kDescriptorTable)
+        throw std::runtime_error(
+            "VulkanDescriptorSet: descriptor count does not match pipeline layout binding count");
+    }
+
+    for (Element const& element : elements)
+    {
+        if (element.resource && ++resource_uses_[element.resource] == 1)
+        {
+            element.resource->RegisterDescriptorSet(*this);
+        }
+    }
+    for (Element const& element : slot.elements)
+    {
+        if (element.resource && --resource_uses_[element.resource] == 0)
+        {
+            resource_uses_.erase(element.resource);
+            element.resource->UnregisterDescriptorSet(*this);
+        }
+    }
+    slot.elements = std::move(elements);
+    ++slot.version;
+}
+
+VulkanDescriptorSet::Element VulkanDescriptorSet::MakeImageElement(Image& image, ImageView const& view,
+    VulkanBinding const& binding) const
+{
+    auto* vulkan_image = dynamic_cast<VulkanImage*>(&image);
+    THROW_IF(!vulkan_image, "Image does not belong to the Vulkan backend");
+
+    Element element;
+    element.resource = vulkan_image;
+    element.bound = true;
+    if (binding.vk_descriptor_type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+    {
+        element.image.imageView = vulkan_image->GetArrayView(view);
+        element.image.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    }
+    else
+    {
+        element.image.imageView = vulkan_image->GetView(view);
+        element.image.imageLayout = ToVkImageLayout(ImageLayout::kShaderRead, IsDepthImage(image));
+    }
+    return element;
+}
+
+void VulkanDescriptorSet::Write(VulkanDescriptorSetInstance& instance, Slot const& slot) const
+{
+    std::vector<VkDescriptorImageInfo> image_infos(slot.elements.size());
+    std::vector<VkDescriptorBufferInfo> buffer_infos(slot.elements.size());
+    std::vector<VkWriteDescriptorSetAccelerationStructureKHR> acceleration_structure_infos(slot.elements.size());
+    std::vector<VkWriteDescriptorSet> writes;
+
+    for (size_t i = 0; i < slot.elements.size(); ++i)
+    {
+        Element const& element = slot.elements[i];
+        if (!element.bound)
         {
             continue;
         }
 
-        VkDescriptorPoolSize* pool_size = nullptr;
-        for (VkDescriptorPoolSize& existing : pool_sizes)
+        bool const extends_last_write = !writes.empty() && !element.acceleration_structure
+            && writes.back().dstArrayElement + writes.back().descriptorCount == i;
+        if (extends_last_write)
         {
-            if (existing.type == binding.vk_descriptor_type)
-            {
-                pool_size = &existing;
-                break;
-            }
+            ++writes.back().descriptorCount;
+        }
+        else
+        {
+            VkWriteDescriptorSet write = {};
+            write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            write.dstSet = instance.descriptor_sets_[slot.binding.set];
+            write.dstBinding = slot.binding.binding;
+            write.dstArrayElement = static_cast<uint32_t>(i);
+            write.descriptorCount = 1;
+            write.descriptorType = slot.binding.vk_descriptor_type;
+            write.pImageInfo = &image_infos[i];
+            write.pBufferInfo = &buffer_infos[i];
+            writes.push_back(write);
         }
 
-        if (!pool_size)
+        image_infos[i] = element.image;
+        if (element.buffer)
         {
-            VkDescriptorPoolSize new_pool_size = {};
-            new_pool_size.type = binding.vk_descriptor_type;
-            pool_sizes.push_back(new_pool_size);
-            pool_size = &pool_sizes.back();
+            buffer_infos[i] = {element.buffer->GetBuffer(), 0, element.buffer->GetSize()};
         }
-
-        pool_size->descriptorCount += binding.descriptor_count;
+        if (element.acceleration_structure)
+        {
+            VkWriteDescriptorSetAccelerationStructureKHR& info = acceleration_structure_infos[i];
+            info.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+            info.accelerationStructureCount = 1;
+            info.pAccelerationStructures = &element.acceleration_structure;
+            writes.back().pNext = &info;
+        }
     }
 
-    if (pool_sizes.empty())
+    if (!writes.empty())
     {
-        return;
+        vkUpdateDescriptorSets(device_.GetDevice(), static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
     }
-
-    VkDescriptorPoolCreateInfo create_info = {};
-    create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    create_info.maxSets = static_cast<uint32_t>(layout_.GetDescriptorSetLayouts().size());
-    create_info.poolSizeCount = static_cast<uint32_t>(pool_sizes.size());
-    create_info.pPoolSizes = pool_sizes.data();
-
-    VkResult status = vkCreateDescriptorPool(device_.GetDevice(), &create_info, nullptr, &descriptor_pool_);
-    VK_THROW_IF_FAILED(status, "Failed to create Vulkan descriptor pool");
-}
-
-void VulkanDescriptorSet::AllocateDescriptorSets()
-{
-    std::vector<VkDescriptorSetLayout> const& descriptor_set_layouts = layout_.GetDescriptorSetLayouts();
-    if (descriptor_set_layouts.empty())
-    {
-        return;
-    }
-
-    descriptor_sets_.resize(descriptor_set_layouts.size(), VK_NULL_HANDLE);
-
-    VkDescriptorSetAllocateInfo allocate_info = {};
-    allocate_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    allocate_info.descriptorPool = descriptor_pool_;
-    allocate_info.descriptorSetCount = static_cast<uint32_t>(descriptor_set_layouts.size());
-    allocate_info.pSetLayouts = descriptor_set_layouts.data();
-
-    VkResult status = vkAllocateDescriptorSets(device_.GetDevice(), &allocate_info, descriptor_sets_.data());
-    VK_THROW_IF_FAILED(status, "Failed to allocate Vulkan descriptor sets");
 }
 
 }  // namespace gpu

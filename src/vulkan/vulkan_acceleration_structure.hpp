@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gpu_acceleration_structure.hpp"
+#include "vulkan_descriptor_resource.hpp"
 
 #include <vulkan/vulkan.h>
 
@@ -9,7 +10,9 @@ namespace gpu
 
 class VulkanDevice;
 
-class VulkanAccelerationStructure final : public AccelerationStructure
+class VulkanAccelerationStructure final
+    : public AccelerationStructure
+    , public VulkanDescriptorResource
 {
 public:
     VulkanAccelerationStructure(VulkanDevice& device, AccelerationStructureType type, BufferPtr storage_buffer,

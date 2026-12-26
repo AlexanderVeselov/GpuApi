@@ -1,6 +1,8 @@
 #pragma once
 
 #include "gpu_command_buffer.hpp"
+#include "vulkan_descriptor_set.hpp"
+#include "vulkan_upload_pool.hpp"
 
 #include <vector>
 #include <vulkan/vulkan.h>
@@ -8,9 +10,9 @@
 namespace gpu
 {
 class VulkanDevice;
+class VulkanPipeline;
 class VulkanGraphicsPipeline;
 class VulkanComputePipeline;
-class VulkanAccelerationStructure;
 
 class VulkanCommandBuffer final : public CommandBuffer
 {
@@ -65,10 +67,17 @@ public:
         uint32_t array_layer = 0) override;
     void CopyImage(ImagePtr dst, ImagePtr src) override;
 
+    /// Begins rendering for native draw commands. Draw and DrawIndexed do it themselves.
+    void BeginRendering(bool with_depth, VkClearValue const* clear_value = nullptr);
+
 private:
     void Begin();
     void EndRendering();
-    void AccelerationStructureBarrier(VulkanAccelerationStructure const& acceleration_structure);
+    /// Makes everything before visible to everything after.
+    void FullBarrier();
+    void PrepareDraw();
+    void BindDescriptors(VulkanPipeline const& pipeline, VkPipelineBindPoint bind_point);
+    void ClearAttachment(ImagePtr const& image, VkClearValue const& clear_value);
 
 private:
     VulkanDevice& device_;
@@ -76,11 +85,22 @@ private:
     VkCommandBuffer command_buffer_ = VK_NULL_HANDLE;
     bool closed_ = false;
     bool rendering_active_ = false;
+    bool rendering_with_depth_ = false;
+    std::vector<ImagePtr> color_attachments_;
+    ImagePtr depth_attachment_;
+    uint32_t srgb_color_mask_ = 0;
     uint32_t current_vertex_stride_ = 0;
     VulkanGraphicsPipeline* current_graphics_pipeline_ = nullptr;
     VulkanComputePipeline* current_compute_pipeline_ = nullptr;
     VkPipelineBindPoint current_pipeline_bind_point_ = VK_PIPELINE_BIND_POINT_MAX_ENUM;
+    VulkanDescriptorSet* current_descriptor_set_ = nullptr;
+    VulkanDescriptorSetInstancePtr bound_descriptors_;
+    VkPipelineLayout bound_layout_ = VK_NULL_HANDLE;
+
+    /// What the recorded commands use, kept until the GPU is done with them.
+    std::vector<VulkanDescriptorSetInstancePtr> descriptor_instances_;
     std::vector<BufferPtr> staging_buffers_;
+    std::vector<VulkanUploadPool::PagePtr> upload_pages_;
 };
 
 }  // namespace gpu

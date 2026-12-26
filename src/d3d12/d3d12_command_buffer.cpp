@@ -676,7 +676,8 @@ void D3D12CommandBuffer::BindDescriptorsGraphics()
         return;
     }
 
-    assert(&current_descriptor_set_->GetLayout() == &current_graphics_pipeline_->GetLayout() &&
+    assert((&current_descriptor_set_->GetLayout() == &current_graphics_pipeline_->GetLayout()
+               || current_descriptor_set_->GetLayout().IsCompatibleWith(current_graphics_pipeline_->GetLayout())) &&
            "D3D12CommandBuffer::BindDescriptorsGraphics: descriptor set layout must match the "
            "current graphics pipeline layout");
 
@@ -704,7 +705,8 @@ void D3D12CommandBuffer::BindDescriptorsCompute()
         return;
     }
 
-    assert(&current_descriptor_set_->GetLayout() == &current_compute_pipeline_->GetLayout() &&
+    assert((&current_descriptor_set_->GetLayout() == &current_compute_pipeline_->GetLayout()
+               || current_descriptor_set_->GetLayout().IsCompatibleWith(current_compute_pipeline_->GetLayout())) &&
            "D3D12CommandBuffer::BindDescriptorsCompute: descriptor set layout must match the "
            "current compute pipeline layout");
 

@@ -6,12 +6,39 @@
 #include <vulkan/vulkan.h>
 
 #include <cstdint>
+#include <memory>
+#include <unordered_map>
 #include <vector>
 
 namespace gpu
 {
-class VulkanDevice;
 class VulkanBuffer;
+class VulkanDescriptorResource;
+class VulkanDevice;
+
+/// Native descriptor sets. They must not change while a command buffer that uses them is recorded or
+/// runs, so a VulkanDescriptorSet has several of them, and the command buffers keep the ones they bound.
+class VulkanDescriptorSetInstance
+{
+public:
+    VulkanDescriptorSetInstance(VulkanDevice& device, VulkanPipelineLayout const& layout);
+    ~VulkanDescriptorSetInstance();
+    VulkanDescriptorSetInstance(VulkanDescriptorSetInstance const&) = delete;
+    VulkanDescriptorSetInstance& operator=(VulkanDescriptorSetInstance const&) = delete;
+
+    std::vector<VkDescriptorSet> const& GetDescriptorSets() const { return descriptor_sets_; }
+
+private:
+    friend class VulkanDescriptorSet;
+
+    VulkanDevice& device_;
+    VkDescriptorPool descriptor_pool_ = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> descriptor_sets_;
+    /// The version of each slot that was written last.
+    std::vector<uint64_t> versions_;
+};
+
+using VulkanDescriptorSetInstancePtr = std::shared_ptr<VulkanDescriptorSetInstance>;
 
 class VulkanDescriptorSet final : public DescriptorSet
 {
@@ -31,35 +58,48 @@ public:
     void BindAccelerationStructure(AccelerationStructure& acceleration_structure, uint32_t binding,
         uint32_t space) override;
     void BindSampler(Sampler& sampler, uint32_t binding, uint32_t space) override;
-    void OnBufferResized(VulkanBuffer& buffer);
-    void OnBufferDestroyed(VulkanBuffer& buffer);
+    void Clear() override;
+
+    void OnResourceDestroyed(VulkanDescriptorResource& resource);
+    void OnResourceChanged(VulkanDescriptorResource& resource);
 
     VulkanPipelineLayout const& GetLayout() const { return layout_; }
 
-    std::vector<VkDescriptorSet> const& GetDescriptorSets() const { return descriptor_sets_; }
-
-    void Clear() override;
+    /// Native sets with the current bindings.
+    VulkanDescriptorSetInstancePtr GetInstance();
 
 private:
-    struct BufferBinding
+    struct Element
     {
+        /// Null for samplers, which the device keeps.
+        VulkanDescriptorResource* resource = nullptr;
         VulkanBuffer* buffer = nullptr;
-        uint32_t binding = 0;
-        uint32_t space = 0;
+        VkDescriptorImageInfo image = {};
+        VkAccelerationStructureKHR acceleration_structure = VK_NULL_HANDLE;
+        bool bound = false;
     };
 
-    // nullptr when the binding is missing and skip_missing_bindings_ is set.
-    VulkanBinding const* FindBinding(uint32_t binding, uint32_t space) const;
-    void UnregisterBuffers();
-    void CreateDescriptorPool();
-    void AllocateDescriptorSets();
+    /// A binding of the pipeline layout and what is bound there.
+    struct Slot
+    {
+        VulkanBinding binding;
+        std::vector<Element> elements;
+        uint64_t version = 0;
+    };
+
+    /// nullptr when the binding is missing and skip_missing_bindings_ is set.
+    Slot* FindSlot(uint32_t binding, uint32_t space, ShaderResourceType resource_type, char const* caller);
+    void Bind(Slot& slot, std::vector<Element> elements);
+    Element MakeImageElement(Image& image, ImageView const& view, VulkanBinding const& binding) const;
+    void Write(VulkanDescriptorSetInstance& instance, Slot const& slot) const;
 
 private:
     VulkanDevice& device_;
     VulkanPipelineLayout const& layout_;
-    VkDescriptorPool descriptor_pool_ = VK_NULL_HANDLE;
-    std::vector<VkDescriptorSet> descriptor_sets_;
-    std::vector<BufferBinding> buffer_bindings_;
+    std::vector<Slot> slots_;
+    std::unordered_map<VulkanDescriptorResource*, uint32_t> resource_uses_;
+    std::vector<VulkanDescriptorSetInstancePtr> instances_;
+    size_t current_instance_ = 0;
 };
 
 }  // namespace gpu

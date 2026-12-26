@@ -10,6 +10,7 @@
 #include "vulkan_queue.hpp"
 #include "vulkan_sampler.hpp"
 #include "vulkan_swapchain.hpp"
+#include "vulkan_upload_pool.hpp"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -54,14 +55,103 @@ VkAccelerationStructureGeometryKHR CreateTopLevelGeometryDesc()
     desc.geometry.instances.arrayOfPointers = VK_FALSE;
     return desc;
 }
+
+/// The feature structures of a device, chained in core.
+struct DeviceFeatures
+{
+    DeviceFeatures(bool has_ray_query_extensions, bool has_robustness2)
+    {
+        core.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        core.pNext = &vulkan11;
+        vulkan11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+        vulkan11.pNext = &vulkan12;
+        vulkan12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+        vulkan12.pNext = &vulkan13;
+        vulkan13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+        acceleration_structure.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+        ray_query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+        robustness2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT;
+
+        void** next = &vulkan13.pNext;
+        if (has_ray_query_extensions)
+        {
+            *next = &acceleration_structure;
+            acceleration_structure.pNext = &ray_query;
+            next = &ray_query.pNext;
+        }
+        if (has_robustness2)
+        {
+            *next = &robustness2;
+        }
+    }
+    DeviceFeatures(DeviceFeatures const&) = delete;
+    DeviceFeatures& operator=(DeviceFeatures const&) = delete;
+
+    VkPhysicalDeviceFeatures2 core{};
+    VkPhysicalDeviceVulkan11Features vulkan11{};
+    VkPhysicalDeviceVulkan12Features vulkan12{};
+    VkPhysicalDeviceVulkan13Features vulkan13{};
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration_structure{};
+    VkPhysicalDeviceRayQueryFeaturesKHR ray_query{};
+    VkPhysicalDeviceRobustness2FeaturesEXT robustness2{};
+};
+
+/// Turns on what Direct3D 12 shaders may use without asking, as far as the device supports it.
+void EnableFeatures(DeviceFeatures const& supported, DeviceFeatures& enabled)
+{
+    for (auto feature : {&VkPhysicalDeviceFeatures::robustBufferAccess, &VkPhysicalDeviceFeatures::imageCubeArray,
+             &VkPhysicalDeviceFeatures::independentBlend, &VkPhysicalDeviceFeatures::samplerAnisotropy,
+             &VkPhysicalDeviceFeatures::textureCompressionBC,
+             &VkPhysicalDeviceFeatures::vertexPipelineStoresAndAtomics,
+             &VkPhysicalDeviceFeatures::fragmentStoresAndAtomics,
+             &VkPhysicalDeviceFeatures::shaderImageGatherExtended,
+             &VkPhysicalDeviceFeatures::shaderStorageImageExtendedFormats,
+             &VkPhysicalDeviceFeatures::shaderStorageImageReadWithoutFormat,
+             &VkPhysicalDeviceFeatures::shaderStorageImageWriteWithoutFormat,
+             &VkPhysicalDeviceFeatures::shaderUniformBufferArrayDynamicIndexing,
+             &VkPhysicalDeviceFeatures::shaderSampledImageArrayDynamicIndexing,
+             &VkPhysicalDeviceFeatures::shaderStorageBufferArrayDynamicIndexing,
+             &VkPhysicalDeviceFeatures::shaderStorageImageArrayDynamicIndexing,
+             &VkPhysicalDeviceFeatures::shaderClipDistance, &VkPhysicalDeviceFeatures::shaderCullDistance,
+             &VkPhysicalDeviceFeatures::shaderFloat64, &VkPhysicalDeviceFeatures::shaderInt64})
+    {
+        enabled.core.features.*feature = supported.core.features.*feature;
+    }
+
+    enabled.vulkan11.shaderDrawParameters = supported.vulkan11.shaderDrawParameters;
+
+    for (auto feature : {&VkPhysicalDeviceVulkan12Features::descriptorIndexing,
+             &VkPhysicalDeviceVulkan12Features::shaderUniformBufferArrayNonUniformIndexing,
+             &VkPhysicalDeviceVulkan12Features::shaderSampledImageArrayNonUniformIndexing,
+             &VkPhysicalDeviceVulkan12Features::shaderStorageBufferArrayNonUniformIndexing,
+             &VkPhysicalDeviceVulkan12Features::shaderStorageImageArrayNonUniformIndexing,
+             &VkPhysicalDeviceVulkan12Features::descriptorBindingPartiallyBound,
+             &VkPhysicalDeviceVulkan12Features::runtimeDescriptorArray,
+             &VkPhysicalDeviceVulkan12Features::scalarBlockLayout,
+             &VkPhysicalDeviceVulkan12Features::separateDepthStencilLayouts,
+             &VkPhysicalDeviceVulkan12Features::timelineSemaphore,
+             &VkPhysicalDeviceVulkan12Features::bufferDeviceAddress})
+    {
+        enabled.vulkan12.*feature = supported.vulkan12.*feature;
+    }
+
+    enabled.vulkan13.robustImageAccess = supported.vulkan13.robustImageAccess;
+    enabled.vulkan13.shaderDemoteToHelperInvocation = supported.vulkan13.shaderDemoteToHelperInvocation;
+    enabled.vulkan13.dynamicRendering = supported.vulkan13.dynamicRendering;
+    enabled.acceleration_structure.accelerationStructure = supported.acceleration_structure.accelerationStructure;
+    enabled.ray_query.rayQuery = supported.ray_query.rayQuery;
+    enabled.robustness2.robustBufferAccess2 = supported.robustness2.robustBufferAccess2;
+}
 }  // namespace
 
 VulkanDevice::VulkanDevice(VulkanApi& api, VkPhysicalDevice physical_device)
-    : api_(api), physical_device_(physical_device), memory_manager_(*this)
+    : api_(api), physical_device_(physical_device)
 {
     FindQueueFamilyIndices();
     CreateLogicalDevice();
 
+    memory_manager_ = std::make_unique<VulkanMemoryManager>(*this);
+    upload_pool_ = CreateVulkanUploadPool(*this);
     graphics_queue_ = std::make_unique<VulkanQueue>(*this, graphics_queue_family_index_);
     compute_queue_ = std::make_unique<VulkanQueue>(*this, compute_queue_family_index_);
     transfer_queue_ = std::make_unique<VulkanQueue>(*this, transfer_queue_family_index_);
@@ -74,6 +164,9 @@ VulkanDevice::~VulkanDevice()
     graphics_queue_.reset();
     compute_queue_.reset();
     transfer_queue_.reset();
+    // The queues' command buffers return their pages to the pool.
+    upload_pool_.reset();
+    memory_manager_.reset();
 
     if (device_ != VK_NULL_HANDLE)
     {
@@ -114,7 +207,7 @@ void VulkanDevice::FindQueueFamilyIndices()
     THROW_IF(transfer_queue_family_index_ == UINT32_MAX, "No Vulkan transfer queue family");
 }
 
-bool VulkanDevice::CheckRayQuerySupport() const
+bool VulkanDevice::HasExtensions(std::vector<char const*> const& names) const
 {
     uint32_t extension_count = 0;
     VkResult status = vkEnumerateDeviceExtensionProperties(physical_device_, nullptr, &extension_count, nullptr);
@@ -124,38 +217,12 @@ bool VulkanDevice::CheckRayQuerySupport() const
     status = vkEnumerateDeviceExtensionProperties(physical_device_, nullptr, &extension_count, extensions.data());
     VK_THROW_IF_FAILED(status, "Failed to enumerate Vulkan device extensions");
 
-    auto has_extension = [&](char const* extension_name)
-    {
-        return std::find_if(extensions.begin(), extensions.end(), [&](VkExtensionProperties const& extension)
-                   { return std::strcmp(extension.extensionName, extension_name) == 0; })
-            != extensions.end();
-    };
-
-    if (!has_extension(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) || !has_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME)
-        || !has_extension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME)
-        || !has_extension(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME))
-    {
-        return false;
-    }
-
-    VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration_structure_features{};
-    acceleration_structure_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
-
-    VkPhysicalDeviceRayQueryFeaturesKHR ray_query_features{};
-    ray_query_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
-    ray_query_features.pNext = &acceleration_structure_features;
-
-    VkPhysicalDeviceBufferDeviceAddressFeatures buffer_device_address_features{};
-    buffer_device_address_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES;
-    buffer_device_address_features.pNext = &ray_query_features;
-
-    VkPhysicalDeviceFeatures2 features2{};
-    features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-    features2.pNext = &buffer_device_address_features;
-    vkGetPhysicalDeviceFeatures2(physical_device_, &features2);
-
-    return acceleration_structure_features.accelerationStructure == VK_TRUE && ray_query_features.rayQuery == VK_TRUE
-        && buffer_device_address_features.bufferDeviceAddress == VK_TRUE;
+    return std::all_of(names.begin(), names.end(),
+        [&extensions](char const* name)
+        {
+            return std::any_of(extensions.begin(), extensions.end(),
+                [name](VkExtensionProperties const& extension) { return std::strcmp(extension.extensionName, name) == 0; });
+        });
 }
 
 void VulkanDevice::CreateLogicalDevice()
@@ -189,14 +256,23 @@ void VulkanDevice::CreateLogicalDevice()
         queue_create_infos.push_back(queue_create_info);
     }
 
-    ray_query_supported_ = CheckRayQuerySupport();
+    std::vector<char const*> const ray_query_extensions = {VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+        VK_KHR_RAY_QUERY_EXTENSION_NAME, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
+    bool const has_ray_query_extensions = HasExtensions(ray_query_extensions);
+    bool const has_robustness2 = HasExtensions({VK_EXT_ROBUSTNESS_2_EXTENSION_NAME});
+
+    DeviceFeatures supported_features(has_ray_query_extensions, has_robustness2);
+    vkGetPhysicalDeviceFeatures2(physical_device_, &supported_features.core);
+    DeviceFeatures enabled_features(has_ray_query_extensions, has_robustness2);
+    EnableFeatures(supported_features, enabled_features);
+
+    ray_query_supported_ = enabled_features.acceleration_structure.accelerationStructure == VK_TRUE
+        && enabled_features.ray_query.rayQuery == VK_TRUE;
+    partially_bound_supported_ = enabled_features.vulkan12.descriptorBindingPartiallyBound == VK_TRUE;
 
     VkPhysicalDeviceProperties physical_device_properties{};
     vkGetPhysicalDeviceProperties(physical_device_, &physical_device_properties);
-
-    VkPhysicalDeviceFeatures supported_features{};
-    vkGetPhysicalDeviceFeatures(physical_device_, &supported_features);
-    sampler_anisotropy_supported_ = supported_features.samplerAnisotropy == VK_TRUE;
+    sampler_anisotropy_supported_ = enabled_features.core.features.samplerAnisotropy == VK_TRUE;
     max_sampler_anisotropy_ = sampler_anisotropy_supported_
         ? physical_device_properties.limits.maxSamplerAnisotropy
         : 1.0f;
@@ -204,51 +280,22 @@ void VulkanDevice::CreateLogicalDevice()
     std::vector<char const*> extensions = {
         VK_KHR_SWAPCHAIN_EXTENSION_NAME,
     };
-    if (ray_query_supported_)
+    if (has_ray_query_extensions)
     {
-        extensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
-        extensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
-        extensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
-        extensions.push_back(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
+        extensions.insert(extensions.end(), ray_query_extensions.begin(), ray_query_extensions.end());
     }
-
-    VkPhysicalDeviceDynamicRenderingFeatures dynamic_rendering_features{};
-    dynamic_rendering_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES;
-    dynamic_rendering_features.dynamicRendering = VK_TRUE;
-
-    VkPhysicalDeviceBufferDeviceAddressFeatures buffer_device_address_features{};
-    buffer_device_address_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES;
-    buffer_device_address_features.pNext = &dynamic_rendering_features;
-    buffer_device_address_features.bufferDeviceAddress = ray_query_supported_ ? VK_TRUE : VK_FALSE;
-
-    VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration_structure_features{};
-    acceleration_structure_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
-    acceleration_structure_features.pNext = &buffer_device_address_features;
-    acceleration_structure_features.accelerationStructure = ray_query_supported_ ? VK_TRUE : VK_FALSE;
-
-    VkPhysicalDeviceRayQueryFeaturesKHR ray_query_features{};
-    ray_query_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
-    ray_query_features.pNext = &acceleration_structure_features;
-    ray_query_features.rayQuery = ray_query_supported_ ? VK_TRUE : VK_FALSE;
-
-    VkPhysicalDeviceDescriptorIndexingFeatures descriptor_indexing_features{};
-    descriptor_indexing_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
-    descriptor_indexing_features.pNext = ray_query_supported_ ? static_cast<void*>(&ray_query_features)
-                                                              : static_cast<void*>(&dynamic_rendering_features);
-    descriptor_indexing_features.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+    if (has_robustness2)
+    {
+        extensions.push_back(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
+    }
 
     VkDeviceCreateInfo device_create_info{};
     device_create_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    device_create_info.pNext = &descriptor_indexing_features;
+    device_create_info.pNext = &enabled_features.core;
     device_create_info.queueCreateInfoCount = static_cast<uint32_t>(queue_create_infos.size());
     device_create_info.pQueueCreateInfos = queue_create_infos.data();
     device_create_info.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
     device_create_info.ppEnabledExtensionNames = extensions.data();
-
-    VkPhysicalDeviceFeatures enabled_features{};
-    enabled_features.samplerAnisotropy = sampler_anisotropy_supported_ ? VK_TRUE : VK_FALSE;
-    enabled_features.textureCompressionBC = supported_features.textureCompressionBC;
-    device_create_info.pEnabledFeatures = &enabled_features;
 
     VkResult status = vkCreateDevice(physical_device_, &device_create_info, nullptr, &device_);
     VK_THROW_IF_FAILED(status, "Failed to create Vulkan device");

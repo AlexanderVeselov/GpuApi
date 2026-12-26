@@ -12,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace gpu
@@ -24,33 +25,11 @@ uint32_t MipExtent(uint32_t base_extent, uint32_t mip_level)
 }
 }
 
-static bool IsDepthImage(Image const& image)
+/// Vulkan also clears images outside of a render pass, but only in these layouts.
+static void CheckTransferClearLayout(VulkanImage const& image)
 {
-    return HasFlag(image.GetFlags(), ImageFlags::kDepthStencil) || image.GetFormat() == ImageFormat::kD32_Float
-        || image.GetFormat() == ImageFormat::kR32_Typeless;
-}
-
-static VkImageLayout ToVkImageLayout(ImageLayout layout, bool is_depth)
-{
-    switch (layout)
-    {
-    case ImageLayout::kUndefined:
-        return VK_IMAGE_LAYOUT_UNDEFINED;
-    case ImageLayout::kPresent:
-        return VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    case ImageLayout::kCopySrc:
-        return VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    case ImageLayout::kCopyDst:
-        return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    case ImageLayout::kRenderTarget:
-        return is_depth ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    case ImageLayout::kShaderRead:
-        return is_depth ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    case ImageLayout::kShaderReadWrite:
-        return VK_IMAGE_LAYOUT_GENERAL;
-    default:
-        return VK_IMAGE_LAYOUT_UNDEFINED;
-    }
+    THROW_IF(image.GetLayout() != ImageLayout::kCopyDst && image.GetLayout() != ImageLayout::kShaderReadWrite,
+        "A clear needs the image in the render target layout");
 }
 
 static VkImageAspectFlags GetImageAspect(Image const& image)
@@ -104,7 +83,7 @@ static VkAccelerationStructureInstanceKHR ToVkInstanceDesc(AccelerationStructure
     desc.instanceCustomIndex = instance.instance_id;
     desc.mask = instance.instance_mask;
     desc.instanceShaderBindingTableRecordOffset = 0;
-    desc.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+    desc.flags = 0;
     desc.accelerationStructureReference = bottom_level->GetDeviceAddress();
     return desc;
 }
@@ -140,6 +119,21 @@ void VulkanCommandBuffer::Begin()
 
     VkResult status = vkBeginCommandBuffer(command_buffer_, &begin_info);
     VK_THROW_IF_FAILED(status, "Failed to begin Vulkan command buffer");
+
+    // Command lists submitted to a Direct3D 12 queue see the results of the ones before them.
+    FullBarrier();
+}
+
+void VulkanCommandBuffer::FullBarrier()
+{
+    EndRendering();
+
+    VkMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    vkCmdPipelineBarrier(command_buffer_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
+        &barrier, 0, nullptr, 0, nullptr);
 }
 
 void VulkanCommandBuffer::Close()
@@ -187,12 +181,15 @@ void VulkanCommandBuffer::SetIndexBuffer(BufferPtr buffer)
     auto* vulkan_buffer = dynamic_cast<VulkanBuffer*>(buffer.get());
     THROW_IF(!vulkan_buffer, "Index buffer does not belong to the Vulkan backend");
 
-    vkCmdBindIndexBuffer(command_buffer_, vulkan_buffer->GetBuffer(), 0, VK_INDEX_TYPE_UINT32);
+    vkCmdBindIndexBuffer(command_buffer_, vulkan_buffer->GetBuffer(), 0,
+        vulkan_buffer->GetStride() == sizeof(uint16_t) ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
 }
 
 void VulkanCommandBuffer::Dispatch(std::uint32_t x, std::uint32_t y, std::uint32_t z)
 {
+    THROW_IF(!current_compute_pipeline_, "Dispatch requires a compute pipeline");
     EndRendering();
+    BindDescriptors(*current_compute_pipeline_, VK_PIPELINE_BIND_POINT_COMPUTE);
 
     vkCmdDispatch(command_buffer_, x, y, z);
 }
@@ -200,7 +197,7 @@ void VulkanCommandBuffer::Dispatch(std::uint32_t x, std::uint32_t y, std::uint32
 void VulkanCommandBuffer::Draw(uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex,
     uint32_t first_instance)
 {
-    THROW_IF(!rendering_active_, "Draw requires an active Vulkan render target");
+    PrepareDraw();
 
     vkCmdDraw(command_buffer_, vertex_count, instance_count, first_vertex, first_instance);
 }
@@ -208,7 +205,7 @@ void VulkanCommandBuffer::Draw(uint32_t vertex_count, uint32_t instance_count, u
 void VulkanCommandBuffer::DrawIndexed(uint32_t index_count, uint32_t instance_count, uint32_t first_index,
     int32_t vertex_offset, uint32_t first_instance)
 {
-    THROW_IF(!rendering_active_, "DrawIndexed requires an active Vulkan render target");
+    PrepareDraw();
 
     vkCmdDrawIndexed(command_buffer_, index_count, instance_count, first_index, vertex_offset, first_instance);
 }
@@ -243,36 +240,33 @@ void VulkanCommandBuffer::BindDescriptorSet(DescriptorSetPtr const& descriptor_s
     auto* vulkan_descriptor_set = dynamic_cast<VulkanDescriptorSet*>(descriptor_set.get());
     THROW_IF(!vulkan_descriptor_set, "Descriptor set does not belong to the Vulkan backend");
 
-    std::vector<VkDescriptorSet> const& descriptor_sets = vulkan_descriptor_set->GetDescriptorSets();
-    if (descriptor_sets.empty())
+    // The next draw or dispatch binds it, with the resources it holds by then.
+    current_descriptor_set_ = vulkan_descriptor_set;
+}
+
+void VulkanCommandBuffer::BindDescriptors(VulkanPipeline const& pipeline, VkPipelineBindPoint bind_point)
+{
+    if (!current_descriptor_set_)
     {
         return;
     }
 
-    if (current_pipeline_bind_point_ == VK_PIPELINE_BIND_POINT_GRAPHICS)
-    {
-        THROW_IF(!current_graphics_pipeline_, "No Vulkan graphics pipeline is currently bound");
-        THROW_IF(&vulkan_descriptor_set->GetLayout() != &current_graphics_pipeline_->GetLayout(),
-            "Descriptor set layout does not match the current Vulkan graphics pipeline layout");
+    THROW_IF(&current_descriptor_set_->GetLayout() != &pipeline.GetLayout()
+            && !current_descriptor_set_->GetLayout().IsCompatibleWith(pipeline.GetLayout()),
+        "Descriptor set layout does not match the current Vulkan pipeline layout");
 
-        vkCmdBindDescriptorSets(command_buffer_, VK_PIPELINE_BIND_POINT_GRAPHICS,
-            current_graphics_pipeline_->GetPipelineLayout(), 0, static_cast<uint32_t>(descriptor_sets.size()),
-            descriptor_sets.data(), 0, nullptr);
+    VulkanDescriptorSetInstancePtr instance = current_descriptor_set_->GetInstance();
+    if (instance->GetDescriptorSets().empty()
+        || (instance == bound_descriptors_ && pipeline.GetPipelineLayout() == bound_layout_))
+    {
+        return;
     }
 
-    if (current_pipeline_bind_point_ == VK_PIPELINE_BIND_POINT_COMPUTE)
-    {
-        THROW_IF(!current_compute_pipeline_, "No Vulkan compute pipeline is currently bound");
-        THROW_IF(&vulkan_descriptor_set->GetLayout() != &current_compute_pipeline_->GetLayout(),
-            "Descriptor set layout does not match the current Vulkan compute pipeline layout");
-
-        vkCmdBindDescriptorSets(command_buffer_, VK_PIPELINE_BIND_POINT_COMPUTE,
-            current_compute_pipeline_->GetPipelineLayout(), 0, static_cast<uint32_t>(descriptor_sets.size()),
-            descriptor_sets.data(), 0, nullptr);
-    }
-
-    THROW_IF(current_pipeline_bind_point_ == VK_PIPELINE_BIND_POINT_MAX_ENUM,
-        "A Vulkan pipeline must be bound before binding descriptor sets");
+    vkCmdBindDescriptorSets(command_buffer_, bind_point, pipeline.GetPipelineLayout(), 0,
+        static_cast<uint32_t>(instance->GetDescriptorSets().size()), instance->GetDescriptorSets().data(), 0, nullptr);
+    bound_descriptors_ = instance;
+    bound_layout_ = pipeline.GetPipelineLayout();
+    descriptor_instances_.push_back(std::move(instance));
 }
 
 void VulkanCommandBuffer::SetRootConstants(void const* data, size_t data_size, size_t dst_offset)
@@ -332,77 +326,106 @@ void VulkanCommandBuffer::SetRenderTargets(std::vector<ImagePtr> const& color_at
     EndRendering();
 
     THROW_IF(color_attachments.empty() && !depth_attachment, "SetRenderTargets requires at least one attachment");
-
-    uint32_t render_width = 0;
-    uint32_t render_height = 0;
-    std::vector<VkRenderingAttachmentInfo> color_attachment_infos;
-    color_attachment_infos.reserve(color_attachments.size());
-
-    for (size_t attachment_index = 0; attachment_index < color_attachments.size(); ++attachment_index)
+    for (ImagePtr const& attachment : color_attachments)
     {
-        ImagePtr const& attachment = color_attachments[attachment_index];
-        auto* vulkan_image = dynamic_cast<VulkanImage*>(attachment.get());
-        THROW_IF(!vulkan_image, "Color attachment does not belong to the Vulkan backend");
+        THROW_IF(!dynamic_cast<VulkanImage*>(attachment.get()), "Color attachment does not belong to the Vulkan backend");
         THROW_IF(IsDepthImage(*attachment), "Color attachment must not be a depth image");
-
-        if (render_width == 0 && render_height == 0)
-        {
-            render_width = attachment->GetWidth();
-            render_height = attachment->GetHeight();
-        }
-        else
-        {
-            THROW_IF(attachment->GetWidth() != render_width || attachment->GetHeight() != render_height,
-                "All Vulkan render targets must have the same size");
-        }
-
-        VkRenderingAttachmentInfo attachment_info = {};
-        attachment_info.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        ImageView view;
-        view.srgb = ((srgb_color_mask >> attachment_index) & 1u) != 0;
-        attachment_info.imageView = vulkan_image->GetView(view);
-        attachment_info.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        attachment_info.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        attachment_info.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        color_attachment_infos.push_back(attachment_info);
     }
-
-    VkRenderingAttachmentInfo depth_attachment_info = {};
     if (depth_attachment)
     {
-        auto* vulkan_depth = dynamic_cast<VulkanImage*>(depth_attachment.get());
-        THROW_IF(!vulkan_depth, "Depth attachment does not belong to the Vulkan backend");
+        THROW_IF(!dynamic_cast<VulkanImage*>(depth_attachment.get()),
+            "Depth attachment does not belong to the Vulkan backend");
         THROW_IF(!IsDepthImage(*depth_attachment), "Depth attachment must be a depth image");
-
-        if (render_width == 0 && render_height == 0)
-        {
-            render_width = depth_attachment->GetWidth();
-            render_height = depth_attachment->GetHeight();
-        }
-        else
-        {
-            THROW_IF(depth_attachment->GetWidth() != render_width || depth_attachment->GetHeight() != render_height,
-                "All Vulkan render targets must have the same size");
-        }
-
-        depth_attachment_info.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        depth_attachment_info.imageView = vulkan_depth->GetImageView();
-        depth_attachment_info.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-        depth_attachment_info.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        depth_attachment_info.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     }
+
+    // Rendering begins with the next draw: barriers and copies may come first.
+    color_attachments_ = color_attachments;
+    depth_attachment_ = std::move(depth_attachment);
+    srgb_color_mask_ = srgb_color_mask;
+}
+
+void VulkanCommandBuffer::BeginRendering(bool with_depth, VkClearValue const* clear_value)
+{
+    EndRendering();
+
+    VkExtent2D extent = {UINT32_MAX, UINT32_MAX};
+    uint32_t layer_count = UINT32_MAX;
+    auto make_attachment = [&](Image& image, ImageView const& view, VkImageLayout layout)
+    {
+        extent.width = (std::min)(extent.width, image.GetWidth());
+        extent.height = (std::min)(extent.height, image.GetHeight());
+        layer_count = (std::min)(layer_count, image.GetArraySize());
+
+        VkRenderingAttachmentInfo attachment = {};
+        attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        attachment.imageView = static_cast<VulkanImage&>(image).GetArrayView(view);
+        attachment.imageLayout = layout;
+        attachment.loadOp = clear_value ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        if (clear_value)
+        {
+            attachment.clearValue = *clear_value;
+        }
+        return attachment;
+    };
+
+    std::vector<VkRenderingAttachmentInfo> color_attachments;
+    for (size_t i = 0; i < color_attachments_.size(); ++i)
+    {
+        ImageView view;
+        view.srgb = ((srgb_color_mask_ >> i) & 1u) != 0;
+        color_attachments.push_back(make_attachment(*color_attachments_[i], view, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL));
+    }
+    VkRenderingAttachmentInfo depth_attachment = {};
+    if (with_depth)
+    {
+        depth_attachment = make_attachment(*depth_attachment_, {}, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
+    }
+    THROW_IF(color_attachments.empty() && !with_depth, "A draw without a color attachment needs a pipeline with depth");
 
     VkRenderingInfo rendering_info = {};
     rendering_info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
-    rendering_info.renderArea.offset = {0, 0};
-    rendering_info.renderArea.extent = {render_width, render_height};
-    rendering_info.layerCount = 1;
-    rendering_info.colorAttachmentCount = static_cast<uint32_t>(color_attachment_infos.size());
-    rendering_info.pColorAttachments = color_attachment_infos.empty() ? nullptr : color_attachment_infos.data();
-    rendering_info.pDepthAttachment = depth_attachment ? &depth_attachment_info : nullptr;
+    rendering_info.renderArea.extent = extent;
+    rendering_info.layerCount = layer_count;
+    rendering_info.colorAttachmentCount = static_cast<uint32_t>(color_attachments.size());
+    rendering_info.pColorAttachments = color_attachments.data();
+    rendering_info.pDepthAttachment = with_depth ? &depth_attachment : nullptr;
 
     vkCmdBeginRendering(command_buffer_, &rendering_info);
     rendering_active_ = true;
+    rendering_with_depth_ = with_depth;
+}
+
+void VulkanCommandBuffer::PrepareDraw()
+{
+    THROW_IF(!current_graphics_pipeline_, "A draw requires a graphics pipeline");
+    THROW_IF(color_attachments_.empty() && !depth_attachment_, "A draw requires a render target");
+
+    // The attachments must match the pipeline: one without depth draws without the depth attachment.
+    bool const with_depth = depth_attachment_ && current_graphics_pipeline_->GetDesc().depth_enabled;
+    if (!rendering_active_ || rendering_with_depth_ != with_depth)
+    {
+        BeginRendering(with_depth);
+    }
+    BindDescriptors(*current_graphics_pipeline_, VK_PIPELINE_BIND_POINT_GRAPHICS);
+}
+
+void VulkanCommandBuffer::ClearAttachment(ImagePtr const& image, VkClearValue const& clear_value)
+{
+    std::vector<ImagePtr> color_attachments;
+    ImagePtr depth_attachment;
+    (IsDepthImage(*image) ? depth_attachment : color_attachments.emplace_back()) = image;
+
+    // Borrow the render target state for the clear.
+    uint32_t srgb_color_mask = 0;
+    std::swap(color_attachments_, color_attachments);
+    std::swap(depth_attachment_, depth_attachment);
+    std::swap(srgb_color_mask_, srgb_color_mask);
+    BeginRendering(depth_attachment_ != nullptr, &clear_value);
+    EndRendering();
+    color_attachments_ = std::move(color_attachments);
+    depth_attachment_ = std::move(depth_attachment);
+    srgb_color_mask_ = srgb_color_mask;
 }
 
 void VulkanCommandBuffer::SetViewport(const Viewport& viewport)
@@ -435,7 +458,15 @@ void VulkanCommandBuffer::ClearImage(ImagePtr image, float r, float g, float b, 
     THROW_IF(!vulkan_image, "Image does not belong to the Vulkan backend");
     THROW_IF(IsDepthImage(*image), "ClearImage only supports color images in the Vulkan backend");
 
-    VkClearColorValue color = {{r, g, b, a}};
+    VkClearValue clear_value = {};
+    clear_value.color = {{r, g, b, a}};
+    if (vulkan_image->GetLayout() == ImageLayout::kRenderTarget)
+    {
+        ClearAttachment(image, clear_value);
+        return;
+    }
+    CheckTransferClearLayout(*vulkan_image);
+
     VkImageSubresourceRange range{};
     range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     range.baseMipLevel = 0;
@@ -443,8 +474,8 @@ void VulkanCommandBuffer::ClearImage(ImagePtr image, float r, float g, float b, 
     range.baseArrayLayer = 0;
     range.layerCount = vulkan_image->GetArraySize();
 
-    vkCmdClearColorImage(command_buffer_, vulkan_image->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1,
-        &range);
+    vkCmdClearColorImage(command_buffer_, vulkan_image->GetImage(), ToVkImageLayout(vulkan_image->GetLayout(), false),
+        &clear_value.color, 1, &range);
 }
 
 void VulkanCommandBuffer::ClearDepthImage(ImagePtr image, float depth)
@@ -455,9 +486,14 @@ void VulkanCommandBuffer::ClearDepthImage(ImagePtr image, float depth)
     THROW_IF(!vulkan_image, "Image does not belong to the Vulkan backend");
     THROW_IF(!IsDepthImage(*image), "ClearDepthImage only supports depth images in the Vulkan backend");
 
-    VkClearDepthStencilValue clear_value = {};
-    clear_value.depth = depth;
-    clear_value.stencil = 0;
+    VkClearValue clear_value = {};
+    clear_value.depthStencil = {depth, 0};
+    if (vulkan_image->GetLayout() == ImageLayout::kRenderTarget)
+    {
+        ClearAttachment(image, clear_value);
+        return;
+    }
+    CheckTransferClearLayout(*vulkan_image);
 
     VkImageSubresourceRange range{};
     range.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
@@ -466,8 +502,8 @@ void VulkanCommandBuffer::ClearDepthImage(ImagePtr image, float depth)
     range.baseArrayLayer = 0;
     range.layerCount = vulkan_image->GetArraySize();
 
-    vkCmdClearDepthStencilImage(command_buffer_, vulkan_image->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        &clear_value, 1, &range);
+    vkCmdClearDepthStencilImage(command_buffer_, vulkan_image->GetImage(), ToVkImageLayout(vulkan_image->GetLayout(), true),
+        &clear_value.depthStencil, 1, &range);
 }
 
 void VulkanCommandBuffer::TransitionBarrier(ImagePtr image, ImageLayout layout_before, ImageLayout layout_after)
@@ -491,7 +527,11 @@ void VulkanCommandBuffer::TransitionBarrier(std::vector<ImagePtr> const& images,
         VkImageMemoryBarrier barrier{};
         barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         bool is_depth = IsDepthImage(*image);
-        barrier.oldLayout = ToVkImageLayout(layout_before, is_depth);
+        barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        // An image without contents, such as a new backbuffer, is in no layout yet, whatever the caller calls it.
+        barrier.oldLayout = vulkan_image->GetLayout() == ImageLayout::kUndefined
+            ? VK_IMAGE_LAYOUT_UNDEFINED : ToVkImageLayout(layout_before, is_depth);
         barrier.newLayout = ToVkImageLayout(layout_after, is_depth);
         barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -503,6 +543,7 @@ void VulkanCommandBuffer::TransitionBarrier(std::vector<ImagePtr> const& images,
         barrier.subresourceRange.layerCount = vulkan_image->GetArraySize();
 
         barriers.push_back(barrier);
+        vulkan_image->SetLayout(layout_after);
     }
 
     if (!barriers.empty())
@@ -514,75 +555,14 @@ void VulkanCommandBuffer::TransitionBarrier(std::vector<ImagePtr> const& images,
 
 void VulkanCommandBuffer::StorageBarrier(ImagePtr image)
 {
-    EndRendering();
-
-    auto* vulkan_image = dynamic_cast<VulkanImage*>(image.get());
-    THROW_IF(!vulkan_image, "Image does not belong to the Vulkan backend");
-
-    VkImageMemoryBarrier barrier{};
-    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = vulkan_image->GetImage();
-    barrier.subresourceRange.aspectMask = GetImageAspect(*image);
-    barrier.subresourceRange.baseMipLevel = 0;
-    barrier.subresourceRange.levelCount = vulkan_image->GetMipCount();
-    barrier.subresourceRange.baseArrayLayer = 0;
-    barrier.subresourceRange.layerCount = vulkan_image->GetArraySize();
-
-    vkCmdPipelineBarrier(command_buffer_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
-        0, nullptr, 0, nullptr, 1, &barrier);
+    THROW_IF(!dynamic_cast<VulkanImage*>(image.get()), "Image does not belong to the Vulkan backend");
+    FullBarrier();
 }
 
 void VulkanCommandBuffer::StorageBarrier(BufferPtr buffer)
 {
-    EndRendering();
-
-    auto* vulkan_buffer = dynamic_cast<VulkanBuffer*>(buffer.get());
-    THROW_IF(!vulkan_buffer, "Buffer does not belong to the Vulkan backend");
-
-    VkBufferMemoryBarrier barrier{};
-    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT
-        | VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.buffer = vulkan_buffer->GetBuffer();
-    barrier.offset = 0;
-    barrier.size = buffer->GetSize();
-
-    VkPipelineStageFlags src_stage_mask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
-    VkPipelineStageFlags dst_stage_mask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
-    if (HasFlag(vulkan_buffer->GetFlags(), BufferFlags::kAccelerationStructureBuildInput))
-    {
-        barrier.dstAccessMask |= VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
-        dst_stage_mask |= VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
-    }
-
-    vkCmdPipelineBarrier(command_buffer_, src_stage_mask, dst_stage_mask, 0, 0, nullptr, 1, &barrier, 0, nullptr);
-}
-
-void VulkanCommandBuffer::AccelerationStructureBarrier(VulkanAccelerationStructure const& acceleration_structure)
-{
-    VkBufferMemoryBarrier barrier{};
-    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-    barrier.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
-    barrier.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_SHADER_READ_BIT;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-
-    auto* storage_buffer = dynamic_cast<VulkanBuffer*>(acceleration_structure.GetStorageBuffer().get());
-    THROW_IF(!storage_buffer, "acceleration structure storage buffer does not belong to the Vulkan backend");
-    barrier.buffer = storage_buffer->GetBuffer();
-    barrier.offset = 0;
-    barrier.size = acceleration_structure.GetStorageBuffer()->GetSize();
-
-    vkCmdPipelineBarrier(command_buffer_, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-        VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 1,
-        &barrier, 0, nullptr);
+    THROW_IF(!dynamic_cast<VulkanBuffer*>(buffer.get()), "Buffer does not belong to the Vulkan backend");
+    FullBarrier();
 }
 
 void VulkanCommandBuffer::BuildBottomLevelAccelerationStructure(AccelerationStructure& acceleration_structure,
@@ -624,11 +604,7 @@ void VulkanCommandBuffer::BuildBottomLevelAccelerationStructure(AccelerationStru
         range_ptrs.push_back(&range);
     }
 
-    for (AccelerationStructureGeometryDesc const& geometry : geometries)
-    {
-        StorageBarrier(geometry.vertex_buffer);
-        StorageBarrier(geometry.index_buffer);
-    }
+    FullBarrier();
 
     VkAccelerationStructureBuildGeometryInfoKHR build_info{};
     build_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
@@ -646,7 +622,7 @@ void VulkanCommandBuffer::BuildBottomLevelAccelerationStructure(AccelerationStru
     THROW_IF(!vk_cmd_build, "vkCmdBuildAccelerationStructuresKHR is unavailable");
 
     vk_cmd_build(command_buffer_, 1, &build_info, range_ptrs.data());
-    AccelerationStructureBarrier(*bottom_level);
+    FullBarrier();
 }
 
 void VulkanCommandBuffer::BuildTopLevelAccelerationStructure(AccelerationStructure& acceleration_structure,
@@ -679,7 +655,6 @@ void VulkanCommandBuffer::BuildTopLevelAccelerationStructure(AccelerationStructu
     BufferPtr instance_buffer = device_.CreateBuffer(instance_data_size, 1,
         BufferFlags::kAccelerationStructureBuildInput);
     CopyBuffer(upload_buffer, 0, instance_buffer, 0, instance_data_size);
-    StorageBarrier(instance_buffer);
     staging_buffers_.push_back(upload_buffer);
     staging_buffers_.push_back(instance_buffer);
 
@@ -707,7 +682,7 @@ void VulkanCommandBuffer::BuildTopLevelAccelerationStructure(AccelerationStructu
     THROW_IF(!vk_cmd_build, "vkCmdBuildAccelerationStructuresKHR is unavailable");
 
     vk_cmd_build(command_buffer_, 1, &build_info, &range_ptr);
-    AccelerationStructureBarrier(*top_level);
+    FullBarrier();
 }
 
 void VulkanCommandBuffer::CopyBuffer(BufferPtr src, uint64_t src_offset, BufferPtr dst, uint64_t dst_offset,
@@ -724,7 +699,12 @@ void VulkanCommandBuffer::CopyBuffer(BufferPtr src, uint64_t src_offset, BufferP
     copy_region.dstOffset = dst_offset;
     copy_region.size = size;
 
+    // The copy waits for what came before it, and what follows sees its result, without explicit barriers.
+    FullBarrier();
     vkCmdCopyBuffer(command_buffer_, vulkan_src->GetBuffer(), vulkan_dst->GetBuffer(), 1, &copy_region);
+    FullBarrier();
+    // Keep the source alive until the copy has executed, so the caller may release an upload buffer now.
+    staging_buffers_.push_back(std::move(src));
 }
 
 void VulkanCommandBuffer::CopyBufferToImage(ImagePtr dst, BufferPtr src)
@@ -735,7 +715,15 @@ void VulkanCommandBuffer::CopyBufferToImage(ImagePtr dst, BufferPtr src)
     auto* vulkan_src = dynamic_cast<VulkanBuffer*>(src.get());
     THROW_IF(!vulkan_dst || !vulkan_src, "Resource does not belong to the Vulkan backend");
 
+    // The rows of the buffer start at multiples of 256 bytes, as Direct3D 12 requires.
+    constexpr uint32_t kRowAlignment = 256;
+    FormatBlock const block = GetFormatBlock(dst->GetFormat());
+    uint32_t const row_size = (dst->GetWidth() + block.size - 1) / block.size * block.bytes;
+    uint32_t const row_pitch = (row_size + kRowAlignment - 1) / kRowAlignment * kRowAlignment;
+    THROW_IF(row_pitch % block.bytes != 0, "Image format does not support copies from buffers");
+
     VkBufferImageCopy region{};
+    region.bufferRowLength = row_pitch / block.bytes * block.size;
     region.imageSubresource.aspectMask = GetImageAspect(*dst);
     region.imageSubresource.mipLevel = 0;
     region.imageSubresource.baseArrayLayer = 0;
@@ -757,23 +745,40 @@ void VulkanCommandBuffer::UploadImage(ImagePtr dst, void const* data, size_t dat
     THROW_IF(mip_level >= dst->GetMipCount(), "Image upload mip level is out of range");
     THROW_IF(array_layer >= dst->GetArraySize(), "Image upload array layer is out of range");
 
-    BufferPtr staging_buffer = device_.CreateBuffer(data_size, 1, BufferFlags::kCpuAccess);
-    void* mapped_data = staging_buffer->Map();
-    std::memcpy(mapped_data, data, data_size);
-    staging_buffer->Unmap();
+    uint32_t const width = MipExtent(dst->GetWidth(), mip_level);
+    uint32_t const height = MipExtent(dst->GetHeight(), mip_level);
+    FormatBlock const block = GetFormatBlock(dst->GetFormat());
+    size_t const row_size = size_t((width + block.size - 1) / block.size) * block.bytes;
+    uint32_t const num_rows = (height + block.size - 1) / block.size;
+    THROW_IF(data_size < row_size * num_rows, "Source image data is too small");
 
-    auto* vulkan_src = static_cast<VulkanBuffer*>(staging_buffer.get());
+    // Copy a large image in bands of rows that fit into an upload page. The offset of a copy is a
+    // multiple of the block size, which is not a power of two for the three-channel formats.
+    uint32_t const band_rows = static_cast<uint32_t>((VulkanUploadPool::kPageSize - block.bytes) / row_size);
+    auto const* src_data = static_cast<uint8_t const*>(data);
+    for (uint32_t first_row = 0; first_row < num_rows; first_row += band_rows)
+    {
+        uint32_t const rows = (std::min)(band_rows, num_rows - first_row);
+        VulkanUploadPool::Allocation const upload = device_.GetUploadPool().Allocate(row_size * rows + block.bytes, 256);
+        uint64_t const padding = (block.bytes - upload.offset % block.bytes) % block.bytes;
+        std::memcpy(upload.data + padding, src_data + row_size * first_row, row_size * rows);
 
-    VkBufferImageCopy region{};
-    region.imageSubresource.aspectMask = GetImageAspect(*dst);
-    region.imageSubresource.mipLevel = mip_level;
-    region.imageSubresource.baseArrayLayer = array_layer;
-    region.imageSubresource.layerCount = 1;
-    region.imageExtent = {MipExtent(vulkan_dst->GetWidth(), mip_level), MipExtent(vulkan_dst->GetHeight(), mip_level), 1};
+        VkBufferImageCopy region{};
+        region.bufferOffset = upload.offset + padding;
+        region.imageSubresource.aspectMask = GetImageAspect(*dst);
+        region.imageSubresource.mipLevel = mip_level;
+        region.imageSubresource.baseArrayLayer = array_layer;
+        region.imageSubresource.layerCount = 1;
+        region.imageOffset = {0, static_cast<int32_t>(first_row * block.size), 0};
+        region.imageExtent = {width, (std::min)(rows * block.size, height - first_row * block.size), 1};
 
-    vkCmdCopyBufferToImage(command_buffer_, vulkan_src->GetBuffer(), vulkan_dst->GetImage(),
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    staging_buffers_.push_back(std::move(staging_buffer));
+        vkCmdCopyBufferToImage(command_buffer_, upload.page->resource->GetBuffer(), vulkan_dst->GetImage(),
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        if (upload_pages_.empty() || upload_pages_.back() != upload.page)
+        {
+            upload_pages_.push_back(upload.page);
+        }
+    }
 }
 
 void VulkanCommandBuffer::CopyImage(ImagePtr dst, ImagePtr src)

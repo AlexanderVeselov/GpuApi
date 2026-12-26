@@ -28,6 +28,7 @@ set(VULKAN_SOURCES
     src/vulkan/vulkan_command_buffer.hpp
     src/vulkan/vulkan_descriptor_set.cpp
     src/vulkan/vulkan_descriptor_set.hpp
+    src/vulkan/vulkan_descriptor_resource.hpp
     src/vulkan/vulkan_device.cpp
     src/vulkan/vulkan_device.hpp
     src/vulkan/vulkan_exception.hpp
@@ -52,6 +53,8 @@ set(VULKAN_SOURCES
     src/vulkan/vulkan_shared_object.hpp
     src/vulkan/vulkan_swapchain.cpp
     src/vulkan/vulkan_swapchain.hpp
+    src/vulkan/vulkan_upload_pool.cpp
+    src/vulkan/vulkan_upload_pool.hpp
     src/vulkan/vulkan_validation.hpp
 )
 
