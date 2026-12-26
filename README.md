@@ -17,7 +17,7 @@ reflected with SPIRV-Reflect.
 - Compute pipelines with reflected resource bindings
 - Descriptor sets for buffers, images, image arrays, samplers and acceleration structures
 - Buffer creation with CPU access, shader-resource, storage and acceleration-structure usage flags
-- Images with render target, depth/stencil, shader resource, storage, mip and array support
+- Images with render target, depth/stencil, shader resource, storage, mip and array support, and BC1-BC3 textures
 - Swapchain creation from a Win32 window handle
 - Command buffers for draw, dispatch, copies, clears, barriers, render target binding, viewport and scissor
 - Runtime pipeline hot reload through `Device::ReloadPipelines`

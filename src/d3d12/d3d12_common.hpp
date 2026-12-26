@@ -67,6 +67,18 @@ inline DXGI_FORMAT ImageToDXGIFormat(ImageFormat format)
         return DXGI_FORMAT_R32_TYPELESS;
     case ImageFormat::kR16_Float:
         return DXGI_FORMAT_R16_FLOAT;
+    case ImageFormat::kBC1_UNorm:
+        return DXGI_FORMAT_BC1_UNORM;
+    case ImageFormat::kBC1_SRGB:
+        return DXGI_FORMAT_BC1_UNORM_SRGB;
+    case ImageFormat::kBC2_UNorm:
+        return DXGI_FORMAT_BC2_UNORM;
+    case ImageFormat::kBC2_SRGB:
+        return DXGI_FORMAT_BC2_UNORM_SRGB;
+    case ImageFormat::kBC3_UNorm:
+        return DXGI_FORMAT_BC3_UNORM;
+    case ImageFormat::kBC3_SRGB:
+        return DXGI_FORMAT_BC3_UNORM_SRGB;
     default:
         assert(!"ImageToDXGIFormat: Unknown image format");
         return DXGI_FORMAT_UNKNOWN;

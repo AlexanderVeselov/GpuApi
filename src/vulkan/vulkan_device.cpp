@@ -247,6 +247,7 @@ void VulkanDevice::CreateLogicalDevice()
 
     VkPhysicalDeviceFeatures enabled_features{};
     enabled_features.samplerAnisotropy = sampler_anisotropy_supported_ ? VK_TRUE : VK_FALSE;
+    enabled_features.textureCompressionBC = supported_features.textureCompressionBC;
     device_create_info.pEnabledFeatures = &enabled_features;
 
     VkResult status = vkCreateDevice(physical_device_, &device_create_info, nullptr, &device_);

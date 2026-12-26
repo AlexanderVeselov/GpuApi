@@ -72,7 +72,7 @@ struct ImageViewHash
     }
 };
 
-/// sRGB variant of an 8-bit UNorm format; other formats are returned unchanged.
+/// sRGB variant of an 8-bit or block-compressed UNorm format; other formats are returned unchanged.
 inline ImageFormat GetSrgbFormat(ImageFormat format)
 {
     switch (format)
@@ -81,6 +81,12 @@ inline ImageFormat GetSrgbFormat(ImageFormat format)
         return ImageFormat::kRGBA8_SRGB;
     case ImageFormat::kBGRA8_UNorm:
         return ImageFormat::kBGRA8_SRGB;
+    case ImageFormat::kBC1_UNorm:
+        return ImageFormat::kBC1_SRGB;
+    case ImageFormat::kBC2_UNorm:
+        return ImageFormat::kBC2_SRGB;
+    case ImageFormat::kBC3_UNorm:
+        return ImageFormat::kBC3_SRGB;
     default:
         return format;
     }

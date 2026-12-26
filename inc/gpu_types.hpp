@@ -90,7 +90,15 @@ enum class ImageFormat
     kR32_SInt,
     kD32_Float,
     kR32_Typeless,
-    kR16_Float
+    kR16_Float,
+    /// Block-compressed formats for sampled images only. The image's width and height must be
+    /// multiples of 4; UploadImage takes the rows of 4x4 blocks.
+    kBC1_UNorm,
+    kBC1_SRGB,
+    kBC2_UNorm,
+    kBC2_SRGB,
+    kBC3_UNorm,
+    kBC3_SRGB
 };
 
 /// Depth comparison mode for graphics pipelines.

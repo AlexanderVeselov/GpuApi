@@ -57,6 +57,18 @@ VkFormat ToVkFormat(ImageFormat format)
         return VK_FORMAT_R32_SFLOAT;
     case ImageFormat::kR16_Float:
         return VK_FORMAT_R16_SFLOAT;
+    case ImageFormat::kBC1_UNorm:
+        return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+    case ImageFormat::kBC1_SRGB:
+        return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+    case ImageFormat::kBC2_UNorm:
+        return VK_FORMAT_BC2_UNORM_BLOCK;
+    case ImageFormat::kBC2_SRGB:
+        return VK_FORMAT_BC2_SRGB_BLOCK;
+    case ImageFormat::kBC3_UNorm:
+        return VK_FORMAT_BC3_UNORM_BLOCK;
+    case ImageFormat::kBC3_SRGB:
+        return VK_FORMAT_BC3_SRGB_BLOCK;
     default:
         return VK_FORMAT_UNDEFINED;
     }
