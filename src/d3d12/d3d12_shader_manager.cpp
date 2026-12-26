@@ -135,6 +135,31 @@ bool HashSource(fs::path const& path, fs::path const& include_path, std::set<fs:
     return true;
 }
 
+/// Loads DXC from the directory of this module. dxcompiler.dll looks for dxil.dll, which signs the
+/// shaders, by name and only while it is loaded itself; in a plugin that search misses the plugin's
+/// directory. Users of GpuApi therefore delay-load dxcompiler.dll (CMakeLists.txt), and dxil.dll goes first.
+void LoadDxc()
+{
+    HMODULE module = nullptr;
+    if (!GetModuleHandleW(L"dxcompiler.dll")
+        && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&LoadDxc), &module))
+    {
+        std::wstring path(32768, L'\0');
+        path.resize(GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size())));
+        for (wchar_t const* name : {L"dxil.dll", L"dxcompiler.dll"})
+        {
+            LoadLibraryExW((fs::path(path).parent_path() / name).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        }
+    }
+
+    // Finds the loaded module, or a dxcompiler.dll elsewhere on the search path.
+    if (!LoadLibraryW(L"dxcompiler.dll"))
+    {
+        throw std::runtime_error("D3D12ShaderManager: dxcompiler.dll was not found");
+    }
+}
+
 uint64_t GetCompilerVersion(IDxcCompiler3& compiler)
 {
     Hasher hasher;
@@ -193,6 +218,7 @@ D3D12Shader MakeShader(IDxcUtils& utils, ComPtr<IDxcBlob> dxil, IDxcBlob& reflec
 
 D3D12ShaderManager::Compiler::Compiler()
 {
+    LoadDxc();
     ThrowIfFailed(DxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(&utils)));
     ThrowIfFailed(DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)));
     ThrowIfFailed(utils->CreateDefaultIncludeHandler(&include_handler));
