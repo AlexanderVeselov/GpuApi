@@ -74,7 +74,7 @@ void VulkanDescriptorSet::BindBuffer(Buffer& buffer, uint32_t binding, uint32_t 
 
     vkUpdateDescriptorSets(device_.GetDevice(), 1, &write, 0, nullptr);
 
-    bool found = false;
+    bool replaced = false;
     for (BufferBinding& buffer_binding : buffer_bindings_)
     {
         if (buffer_binding.binding == binding && buffer_binding.space == space)
@@ -101,11 +101,11 @@ void VulkanDescriptorSet::BindBuffer(Buffer& buffer, uint32_t binding, uint32_t 
                 }
             }
             buffer_binding.buffer = vulkan_buffer;
-            found = true;
+            replaced = true;
             break;
         }
     }
-    if (!found)
+    if (!replaced)
     {
         buffer_bindings_.push_back({vulkan_buffer, binding, space});
     }
