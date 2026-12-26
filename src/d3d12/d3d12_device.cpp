@@ -53,6 +53,7 @@ D3D12Device::D3D12Device(D3D12Api& gpu_api, IDXGIAdapter1* dxgi_adapter) : api_(
     CheckRayQuerySupport();
 
     descriptor_manager_ = std::make_unique<D3D12DescriptorManager>(*this);
+    upload_pool_ = std::make_unique<D3D12UploadPool>(*d3d12_device_.Get());
 
     graphics_queue_ = std::make_unique<D3D12Queue>(*this, D3D12_COMMAND_LIST_TYPE_DIRECT);
     compute_queue_ = std::make_unique<D3D12Queue>(*this, D3D12_COMMAND_LIST_TYPE_COMPUTE);
@@ -64,6 +65,8 @@ D3D12Device::~D3D12Device()
     ClearSamplerCache();
     compute_queue_.reset();
     graphics_queue_.reset();
+    // The queues' command buffers return their pages to the pool.
+    upload_pool_.reset();
     descriptor_manager_.reset();
 }
 

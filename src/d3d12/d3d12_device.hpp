@@ -5,6 +5,7 @@
 #include "d3d12_common.hpp"
 #include "d3d12_descriptor_manager.hpp"
 #include "d3d12_queue.hpp"
+#include "d3d12_upload_pool.hpp"
 
 namespace gpu
 {
@@ -40,6 +41,7 @@ public:
     D3D12Api& GetD3D12Api() { return api_; }
 
     D3D12DescriptorManager& GetDescriptorManager() const { return *descriptor_manager_; }
+    D3D12UploadPool& GetUploadPool() const { return *upload_pool_; }
     void WaitIdle() override;
     bool SupportsRayQuery() const override { return ray_query_supported_; }
 
@@ -53,6 +55,7 @@ private:
     D3D12Api& api_;
     ComPtr<ID3D12Device> d3d12_device_;
     std::unique_ptr<D3D12DescriptorManager> descriptor_manager_;
+    std::unique_ptr<D3D12UploadPool> upload_pool_;
     std::unique_ptr<Queue> graphics_queue_;
     std::unique_ptr<Queue> compute_queue_;
     bool ray_query_supported_ = false;

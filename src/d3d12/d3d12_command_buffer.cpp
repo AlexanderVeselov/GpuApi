@@ -580,41 +580,36 @@ void D3D12CommandBuffer::UploadImage(ImagePtr dst, void const* data, size_t data
     dst_location.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     dst_location.SubresourceIndex = subresource;
 
-    // Copy a large 2D image in bands of rows, each from its own upload buffer: an upload buffer
-    // is mapped address space, and a 32-bit process may have no single block for the whole image.
-    constexpr UINT64 kBandBytes = 16ull << 20;
+    // Copy a large image in bands of rows that fit into an upload page: a page is mapped address
+    // space, and a 32-bit process may have no single block for the whole image.
     UINT const row_pitch = footprint.Footprint.RowPitch;
     UINT const texel_rows_per_row = num_rows ? footprint.Footprint.Height / num_rows : 1;
-    UINT const band_rows = footprint.Footprint.Depth == 1 && texel_rows_per_row > 0
-        ? static_cast<UINT>((std::max<UINT64>)(1, kBandBytes / row_pitch)) : num_rows;
+    UINT const band_rows = static_cast<UINT>(D3D12UploadPool::kPageSize / row_pitch);
     uint8_t const* src_data = static_cast<uint8_t const*>(data);
     for (UINT first_row = 0; first_row < num_rows; first_row += band_rows)
     {
         UINT const rows = (std::min)(band_rows, num_rows - first_row);
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT band = footprint;
-        band.Offset = 0;
-        UINT64 band_size = total_size - footprint.Offset;
-        if (band_rows != num_rows)
-        {
-            band.Footprint.Height = rows * texel_rows_per_row;
-            band_size = UINT64(row_pitch) * (rows - 1) + row_size;
-        }
-        BufferPtr staging_buffer = device_.CreateBuffer(band_size, 1, BufferFlags::kCpuAccess);
-        uint8_t* dst_data = static_cast<uint8_t*>(staging_buffer->Map());
+        band.Footprint.Height = rows * texel_rows_per_row;
+        D3D12UploadPool::Allocation const upload = device_.GetUploadPool().Allocate(
+            UINT64(row_pitch) * (rows - 1) + row_size, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+        band.Offset = upload.offset;
         for (UINT row = 0; row < rows; ++row)
         {
-            std::memcpy(dst_data + UINT64(row_pitch) * row, src_data + row_size * (first_row + row),
+            std::memcpy(upload.data + UINT64(row_pitch) * row, src_data + row_size * (first_row + row),
                 static_cast<size_t>(row_size));
         }
-        staging_buffer->Unmap();
 
         D3D12_TEXTURE_COPY_LOCATION src_location = {};
-        src_location.pResource = static_cast<D3D12Buffer*>(staging_buffer.get())->GetResource();
+        src_location.pResource = upload.page->resource.Get();
         src_location.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         src_location.PlacedFootprint = band;
 
         cmd_list_->CopyTextureRegion(&dst_location, 0, first_row * texel_rows_per_row, 0, &src_location, nullptr);
-        staging_buffers_.push_back(std::move(staging_buffer));
+        if (upload_pages_.empty() || upload_pages_.back() != upload.page)
+        {
+            upload_pages_.push_back(upload.page);
+        }
     }
 }
 

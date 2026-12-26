@@ -2,6 +2,7 @@
 
 #include "d3d12_common.hpp"
 #include "d3d12_descriptor_manager.hpp"
+#include "d3d12_upload_pool.hpp"
 #include "gpu_command_buffer.hpp"
 
 #include <vector>
@@ -84,6 +85,8 @@ private:
     D3D12DescriptorSet* current_descriptor_set_ = nullptr;
     bool descriptor_heaps_bound_ = false;
     std::vector<BufferPtr> staging_buffers_;
+    /// The upload memory the recorded copies read, kept until the GPU is done with them.
+    std::vector<D3D12UploadPool::PagePtr> upload_pages_;
 };
 
 }  // namespace gpu
