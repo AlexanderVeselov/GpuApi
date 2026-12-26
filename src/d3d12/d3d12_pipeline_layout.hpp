@@ -10,7 +10,7 @@
 namespace gpu
 {
 class D3D12Device;
-struct D3D12Shader;
+struct CompiledShader;
 
 struct D3D12Binding
 {
@@ -44,9 +44,9 @@ class D3D12PipelineLayout
 {
 public:
     explicit D3D12PipelineLayout(D3D12Device& device);
-    D3D12PipelineLayout(D3D12Device& device, std::vector<D3D12Shader const*> const& shaders);
+    D3D12PipelineLayout(D3D12Device& device, std::vector<CompiledShader const*> const& shaders);
 
-    void Build(std::vector<D3D12Shader const*> const& shaders);
+    void Build(std::vector<CompiledShader const*> const& shaders);
     void Clear();
 
     ID3D12RootSignature* GetRootSignature() const { return root_signature_.Get(); }

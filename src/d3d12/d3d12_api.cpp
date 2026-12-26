@@ -42,7 +42,7 @@ void AddAdapterIfUsable(std::vector<ComPtr<IDXGIAdapter1>>& adapters, IDXGIAdapt
 
 }  // namespace
 
-D3D12Api::D3D12Api() : shader_manager_("")
+D3D12Api::D3D12Api()
 {
     ThrowIfFailed(CreateDXGIFactory2(0, IID_PPV_ARGS(&dxgi_factory_)));
 

@@ -106,17 +106,17 @@ std::string BindingName(D3D12Binding const& binding)
 
 D3D12PipelineLayout::D3D12PipelineLayout(D3D12Device& device) : device_(device) {}
 
-D3D12PipelineLayout::D3D12PipelineLayout(D3D12Device& device, std::vector<D3D12Shader const*> const& shaders)
+D3D12PipelineLayout::D3D12PipelineLayout(D3D12Device& device, std::vector<CompiledShader const*> const& shaders)
     : device_(device)
 {
     Build(shaders);
 }
 
-void D3D12PipelineLayout::Build(std::vector<D3D12Shader const*> const& shaders)
+void D3D12PipelineLayout::Build(std::vector<CompiledShader const*> const& shaders)
 {
     Clear();
 
-    for (D3D12Shader const* shader : shaders)
+    for (CompiledShader const* shader : shaders)
     {
         assert(shader && "D3D12PipelineLayout::Build: shader pointer is null");
         AddShaderReflection(shader->reflection);

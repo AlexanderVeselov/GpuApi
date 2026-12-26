@@ -74,12 +74,12 @@ VkColorComponentFlags ColorWriteMaskToVk(uint8_t mask)
 class VulkanShaderModule
 {
 public:
-    VulkanShaderModule(VulkanDevice& device, std::vector<uint32_t> const& spirv) : device_(device)
+    VulkanShaderModule(VulkanDevice& device, IDxcBlob& spirv) : device_(device)
     {
         VkShaderModuleCreateInfo create_info = {};
         create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-        create_info.codeSize = spirv.size() * sizeof(uint32_t);
-        create_info.pCode = spirv.data();
+        create_info.codeSize = spirv.GetBufferSize();
+        create_info.pCode = static_cast<uint32_t const*>(spirv.GetBufferPointer());
 
         VkResult status = vkCreateShaderModule(device_.GetDevice(), &create_info, nullptr, &shader_module_);
         VK_THROW_IF_FAILED(status, "Failed to create Vulkan shader module");
@@ -239,9 +239,9 @@ VulkanGraphicsPipeline::VulkanGraphicsPipeline(VulkanDevice& device, GraphicsPip
 void VulkanGraphicsPipeline::Reload()
 {
     VulkanShaderManager& shader_manager = device_.GetApi().GetShaderManager();
-    VulkanShader vs_shader = shader_manager.CompileShader(pipeline_desc_.vs_filename.c_str(), "main", "vs_6_0", {},
+    CompiledShader vs_shader = shader_manager.CompileShader(pipeline_desc_.vs_filename.c_str(), "main", kVertexShaderProfile, {},
         pipeline_desc_.root_constants_name.c_str());
-    VulkanShader ps_shader = shader_manager.CompileShader(pipeline_desc_.ps_filename.c_str(), "main", "ps_6_0", {},
+    CompiledShader ps_shader = shader_manager.CompileShader(pipeline_desc_.ps_filename.c_str(), "main", kPixelShaderProfile, {},
         pipeline_desc_.root_constants_name.c_str());
 
     if (pipeline_ == VK_NULL_HANDLE)
@@ -259,8 +259,8 @@ void VulkanGraphicsPipeline::Reload()
         }
     }
 
-    VulkanShaderModule vs_module(device_, vs_shader.spirv);
-    VulkanShaderModule ps_module(device_, ps_shader.spirv);
+    VulkanShaderModule vs_module(device_, *vs_shader.code.Get());
+    VulkanShaderModule ps_module(device_, *ps_shader.code.Get());
 
     VkPipelineShaderStageCreateInfo shader_stages[] = {
         GetShaderStageCreateInfo(VK_SHADER_STAGE_VERTEX_BIT, vs_module.GetShaderModule()),
@@ -401,8 +401,8 @@ VulkanComputePipeline::VulkanComputePipeline(VulkanDevice& device, char const* c
 
 void VulkanComputePipeline::Reload()
 {
-    VulkanShader cs_shader = device_.GetApi().GetShaderManager().CompileShader(cs_filename_.c_str(), "main", "cs_6_5",
-        {}, root_constants_name_.c_str());
+    CompiledShader cs_shader = device_.GetApi().GetShaderManager().CompileShader(cs_filename_.c_str(), "main",
+        kComputeShaderProfile, {}, root_constants_name_.c_str());
     if (pipeline_ == VK_NULL_HANDLE)
     {
         layout_.Build({&cs_shader.reflection});
@@ -418,7 +418,7 @@ void VulkanComputePipeline::Reload()
         }
     }
 
-    VulkanShaderModule cs_module(device_, cs_shader.spirv);
+    VulkanShaderModule cs_module(device_, *cs_shader.code.Get());
 
     VkComputePipelineCreateInfo create_info = {};
     create_info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;

@@ -15,6 +15,8 @@ public:
 
     DevicePtr CreateDevice() override;
     void SetShaderPath(char const* shader_path) override;
+    void SetShaderCachePath(char const* cache_path) override;
+    void PrecompileShaders() override;
 
     VkInstance GetInstance() const { return instance_; }
     VulkanShaderManager& GetShaderManager() { return shader_manager_; }

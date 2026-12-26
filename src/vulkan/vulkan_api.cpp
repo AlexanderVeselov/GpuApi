@@ -46,7 +46,7 @@ void PopulateDebugMessengerCreateInfo(VkDebugUtilsMessengerCreateInfoEXT& create
 #endif
 }  // namespace
 
-VulkanApi::VulkanApi() : shader_manager_("")
+VulkanApi::VulkanApi()
 {
     CreateInstance();
 #ifndef NDEBUG
@@ -135,13 +135,17 @@ VkPhysicalDevice VulkanApi::ChoosePhysicalDevice() const
     status = vkEnumeratePhysicalDevices(instance_, &physical_device_count, physical_devices.data());
     VK_THROW_IF_FAILED(status, "Failed to enumerate Vulkan physical devices");
 
-    VkPhysicalDevice best_device = physical_devices[0];
+    VkPhysicalDevice best_device = VK_NULL_HANDLE;
     uint64_t best_score = 0;
 
     for (VkPhysicalDevice physical_device : physical_devices)
     {
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(physical_device, &properties);
+        if (properties.apiVersion < VK_API_VERSION_1_3)
+        {
+            continue;
+        }
 
         VkPhysicalDeviceMemoryProperties memory_properties{};
         vkGetPhysicalDeviceMemoryProperties(physical_device, &memory_properties);
@@ -161,13 +165,14 @@ VkPhysicalDevice VulkanApi::ChoosePhysicalDevice() const
             score += 1ull << 62;
         }
 
-        if (score > best_score)
+        if (best_device == VK_NULL_HANDLE || score > best_score)
         {
             best_score = score;
             best_device = physical_device;
         }
     }
 
+    THROW_IF(best_device == VK_NULL_HANDLE, "No Vulkan 1.3 device is available");
     return best_device;
 }
 
@@ -179,6 +184,16 @@ DevicePtr VulkanApi::CreateDevice()
 void VulkanApi::SetShaderPath(char const* shader_path)
 {
     shader_manager_.SetShaderPath(shader_path);
+}
+
+void VulkanApi::SetShaderCachePath(char const* cache_path)
+{
+    shader_manager_.SetCachePath(cache_path);
+}
+
+void VulkanApi::PrecompileShaders()
+{
+    shader_manager_.PrecompileShaders();
 }
 
 }  // namespace gpu

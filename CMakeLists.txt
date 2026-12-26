@@ -115,7 +115,10 @@ set(COMMON_SOURCES
     src/common/gpu_api.cpp
     src/common/gpu_device.cpp
     src/common/gpu_pipeline.cpp
+    src/common/shader_manager.cpp
+    src/common/shader_manager.hpp
     src/common/shader_reflection.hpp
+    src/common/upload_pool.hpp
     src/common/utils.hpp
 )
 
@@ -236,7 +239,7 @@ else()
 endif()
 target_link_libraries(GpuApi PUBLIC imgui)
 target_link_libraries(GpuApi PRIVATE d3d12.lib dxgi.lib dxcompiler)
-# D3D12ShaderManager loads dxcompiler.dll itself, after dxil.dll.
+# ShaderManager loads dxcompiler.dll itself, after dxil.dll.
 target_link_libraries(GpuApi INTERFACE delayimp.lib)
 target_link_options(GpuApi INTERFACE /DELAYLOAD:dxcompiler.dll)
 if(GPU_API_BUILD_VULKAN)
